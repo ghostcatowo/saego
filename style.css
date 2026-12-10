@@ -1,4 +1,4 @@
-/* 새로고침 (refresh_button) — CSS 버전: v1.9.14
+/* 새로고침 (refresh_button) — CSS 버전: v1.9.15
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것! (index.js 의 버전과 같은 숫자로)
  *
  * 주의: .inline-drawer-content 의 display는 건드리지 않는다. (접기/펼치기는 SillyTavern이 제어)
@@ -48,6 +48,15 @@
 .rf-settings .rf-status.rf-on   { background: #3fb950; }
 .rf-settings .rf-status.rf-warn { background: #e3b341; }
 .rf-settings .rf-status.rf-off  { background: #e5534b; }
+
+/* ---------------- 패널 외곽 테두리 ---------------- */
+.rf-settings .inline-drawer-content {
+    margin: 4px 0 8px;
+    padding: 8px 12px 12px;
+    box-sizing: border-box;
+    border: 1px solid var(--rf-line);
+    border-radius: 12px;
+}
 
 /* ---------------- 설정 / 기록 탭 ---------------- */
 .rf-settings .rf-tabs {
@@ -167,6 +176,8 @@
 
 .rf-settings .rf-legend {
     margin: 10px 0 2px;
+    padding-top: 10px;
+    border-top: 1px solid var(--rf-line);
     font-size: 0.75em;
     line-height: 1.5;
     opacity: 0.6;
