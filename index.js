@@ -1,6 +1,6 @@
 /**
  * 새로고침 (refresh_button)
- * 코드 버전: v1.9.10
+ * 코드 버전: v1.9.11
  *
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것!
  *   - style.css 맨 위 버전, 아래 VERSION 도 같은 숫자로 같이 올리기
@@ -9,7 +9,7 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const VERSION = 'v1.9.10';
+const VERSION = 'v1.9.11';
 const MODULE = 'refresh_button';
 const SELF_PATH = (() => {
     try { return new URL('.', import.meta.url).pathname; } catch { return ''; }
@@ -103,8 +103,9 @@ function stripPaths(text) {
 }
 
 function logErr(label, err) {
+    const msg = stripPaths(err?.message || err);
     const stack = stripPaths(String(err?.stack || '').split('\n').slice(0, 6).join('\n'));
-    addLog('error', `${label}: ${stripPaths(err?.message || err)}`, stack);
+    addLog('error', label, [msg, stack].filter(Boolean).join('\n'));
 }
 
 // 이 확장에서 난 오류만 기록 (다른 확장의 오류까지 쌓이지 않게)
@@ -429,7 +430,7 @@ async function startKeepAlive() {
         if (stale()) { try { a.close(); b.close(); } catch { /* 무시 */ } return; }
         await b.setRemoteDescription(offer);
         if (stale()) { try { a.close(); b.close(); } catch { /* 무시 */ } return; }
-        const answer = await a.createAnswer();
+        const answer = await b.createAnswer();
         if (stale()) { try { a.close(); b.close(); } catch { /* 무시 */ } return; }
         await b.setLocalDescription(answer);
         if (stale()) { try { a.close(); b.close(); } catch { /* 무시 */ } return; }
