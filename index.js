@@ -1,6 +1,6 @@
 /**
  * 새로고침 (refresh_button)
- * 코드 버전: v1.9.15
+ * 코드 버전: v1.9.16
  *
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것!
  *   - style.css 맨 위 버전, 아래 VERSION 도 같은 숫자로 같이 올리기
@@ -9,7 +9,7 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const VERSION = 'v1.9.15';
+const VERSION = 'v1.9.16';
 const MODULE = 'refresh_button';
 const SELF_PATH = (() => {
     try { return new URL('.', import.meta.url).pathname; } catch { return ''; }
@@ -30,6 +30,8 @@ let popupOpen = false;
 let manualReload = false;
 let forcedReload = false;
 let generating = false;
+let streamText = '';
+let streamStartLen = -1;
 let lastStreamSave = 0;
 let lockAbort = null;
 let lockErrNoted = false;
@@ -402,67 +404,14 @@ function releaseLock() {
     lockAbort = null;
 }
 
-// 화면 안에서 두 연결(WebRTC)을 서로 이어 두는 방식. 밖으로 나가는 통신·소리·알림은 없고,
-// 크롬은 연결이 살아 있는 탭을 '정지'시키지 않는 규칙이 있음 (삼성 인터넷에서도 되는지는 기록으로 확인).
+// 안드로이드/삼성 인터넷에서 백그라운드 WebRTC가 오히려 25초~1분대 조기 종료를 유발해 미사용 처리
 function rtcState() {
-    if (!rtc) return '꺼짐';
-    return rtc.b.connectionState || rtc.b.iceConnectionState || '?';
+    return '미사용';
 }
 
 function stopKeepAlive() {
     try { rtc?.a.close(); rtc?.b.close(); } catch { /* 무시 */ }
     rtc = null;
-}
-
-async function startKeepAlive() {
-    if (rtc || typeof RTCPeerConnection === 'undefined') return;
-    let a = null;
-    let b = null;
-    let pair = null;
-    const stale = () => rtc !== pair;
-    try {
-        a = new RTCPeerConnection({ iceServers: [] });
-        b = new RTCPeerConnection({ iceServers: [] });
-        pair = { a, b };
-        rtc = pair;
-        a.onicecandidate = (e) => { if (!stale() && e.candidate) b.addIceCandidate(e.candidate).catch(() => {}); };
-        b.onicecandidate = (e) => { if (!stale() && e.candidate) a.addIceCandidate(e.candidate).catch(() => {}); };
-        b.onconnectionstatechange = () => {
-            if (!stale() && b.connectionState === 'failed' && !rtcErrNoted) {
-                rtcErrNoted = true;
-                addLog('error', 'WebRTC 연결 실패', '네트워크 연결이 없거나 브라우저가 막았을 수 있어요');
-            }
-        };
-        a.createDataChannel('rf-keep');
-        const offer = await a.createOffer();
-        if (stale()) { try { a.close(); b.close(); } catch { /* 무시 */ } return; }
-        await a.setLocalDescription(offer);
-        if (stale()) { try { a.close(); b.close(); } catch { /* 무시 */ } return; }
-        await b.setRemoteDescription(offer);
-        if (stale()) { try { a.close(); b.close(); } catch { /* 무시 */ } return; }
-        const answer = await b.createAnswer();
-        if (stale()) { try { a.close(); b.close(); } catch { /* 무시 */ } return; }
-        await b.setLocalDescription(answer);
-        if (stale()) { try { a.close(); b.close(); } catch { /* 무시 */ } return; }
-        await a.setRemoteDescription(answer);
-    } catch (err) {
-        if (stale()) {
-            try { a?.close(); b?.close(); } catch { /* 무시 */ }
-            return;
-        }
-        stopKeepAlive();
-        if (!rtcErrNoted) {
-            rtcErrNoted = true;
-            logErr('WebRTC 시작 실패', err);
-        }
-    }
-}
-
-// 연결이 끊겼으면 다시 만듦 (앱에 돌아왔을 때 등)
-function ensureKeepAlive() {
-    if (rtc && !['failed', 'closed', 'disconnected'].includes(rtcState())) return;
-    stopKeepAlive();
-    startKeepAlive();
 }
 
 // 방지 기능은 '새로고침 활성화'와 상관없이 자기 설정(guard)만 따름
@@ -479,7 +428,6 @@ function applyGuard() {
     }
     nav?.addEventListener('navigate', onNavigate);
     acquireLock();
-    ensureKeepAlive();
 }
 
 /* ---------------- 페이지 상태 추적 / 새로고침 원인 분석 ---------------- */
@@ -507,7 +455,6 @@ function beat(why) {
 function startHeartbeat() {
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') lastHiddenAt = Date.now();
-        else if (getSettings().guard) ensureKeepAlive();
         beat(`visibility:${document.visibilityState}`);
     });
     window.addEventListener('pagehide', (e) => {
@@ -738,8 +685,8 @@ function saveStreamSnapshot(st, force = false) {
     try {
         const chatArr = Array.isArray(st?.chat) ? st.chat : [];
         const last = chatArr.at(-1);
-        const domText = [...document.querySelectorAll('#chat .mes[is_user="false"] .mes_text')].at(-1)?.textContent || '';
-        const text = (last && !last.is_user && last.mes) ? last.mes : domText;
+        const chatText = (streamStartLen >= 0 && chatArr.length > streamStartLen && last && !last.is_user && last.mes) ? last.mes : '';
+        const text = chatText || streamText;
         if (!text) return;
         sessionStorage.setItem(STREAM_KEY, JSON.stringify({
             t: now,
@@ -752,6 +699,8 @@ function saveStreamSnapshot(st, force = false) {
 
 function clearStreamSnapshot() {
     generating = false;
+    streamText = '';
+    streamStartLen = -1;
     try { sessionStorage.removeItem(STREAM_KEY); } catch { /* 무시 */ }
 }
 
@@ -804,9 +753,16 @@ async function initProtect() {
         const st = await import('../../../../script.js');
         const { eventSource, event_types } = st;
         if (eventSource && event_types) {
-            eventSource.on(event_types.GENERATION_STARTED, () => { generating = true; });
+            eventSource.on(event_types.GENERATION_STARTED, () => {
+                generating = true;
+                streamText = '';
+                streamStartLen = Array.isArray(st?.chat) ? st.chat.length : -1;
+            });
             if (event_types.STREAM_TOKEN_RECEIVED) {
-                eventSource.on(event_types.STREAM_TOKEN_RECEIVED, () => saveStreamSnapshot(st, false));
+                eventSource.on(event_types.STREAM_TOKEN_RECEIVED, (text) => {
+                    if (typeof text === 'string' && text.length >= streamText.length) streamText = text;
+                    saveStreamSnapshot(st, false);
+                });
             }
             eventSource.on(event_types.GENERATION_ENDED, clearStreamSnapshot);
             if (event_types.GENERATION_STOPPED) eventSource.on(event_types.GENERATION_STOPPED, clearStreamSnapshot);
