@@ -1,6 +1,6 @@
 /**
  * 새로고침 (refresh_button)
- * 코드 버전: v1.9.16
+ * 코드 버전: v1.9.20
  *
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것!
  *   - style.css 맨 위 버전, 아래 VERSION 도 같은 숫자로 같이 올리기
@@ -9,7 +9,7 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const VERSION = 'v1.9.16';
+const VERSION = 'v1.9.20';
 const MODULE = 'refresh_button';
 const SELF_PATH = (() => {
     try { return new URL('.', import.meta.url).pathname; } catch { return ''; }
@@ -33,10 +33,11 @@ let generating = false;
 let streamText = '';
 let streamStartLen = -1;
 let lastStreamSave = 0;
+const PROTECT_TTL_MS = 10 * 60 * 1000; // localStorage 폴백 유효 시간 (10분)
+const myLockName = `rf-keepalive-${Math.random().toString(36).slice(2)}`;
 let lockAbort = null;
 let lockErrNoted = false;
-let rtc = null;              // 탭이 정리되지 않게 하려는 '살아 있는 연결'
-let rtcErrNoted = false;
+let draftTimer = null;
 let activeTab = 'settings';
 
 // 페이지 상태 추적 (새로고침 원인 분석용)
@@ -170,7 +171,7 @@ function renderLog() {
     s.log.forEach((item, i) => {
         const det = document.createElement('details');
         det.className = `rf-log rf-log-${item.type}`;
-        det.dataset.k = `${item.t}:${item.type}:${i}`;
+        det.dataset.k = `${item.t}:${item.type}:${item.text}`;
         if (opened.has(det.dataset.k)) det.open = true;
 
         const sum = document.createElement('summary');
@@ -239,7 +240,7 @@ function buildLogText(indices) {
         `[새로고침 확장 ${VERSION}] 로그 복사 시각 ${fmtTime(Date.now())}`,
         `브라우저: ${browserInfo()}`,
         `지원: 탐색API ${yn(window.navigation)} / WebLock ${yn(navigator.locks)} / 보안연결 ${yn(window.isSecureContext)} / 설치앱모드 ${yn(standalone)}`,
-        `설정: 방지 ${s.guard ? '켜짐' : '꺼짐'} / 새로고침 기능 ${s.enabled ? '켜짐' : '꺼짐'} / 연결 유지 ${rtcState()}`,
+        `설정: 방지 ${s.guard ? '켜짐' : '꺼짐'} / 새로고침 기능 ${s.enabled ? '켜짐' : '꺼짐'} / 복구 ${s.protect ? '켜짐' : '꺼짐'}`,
     ];
     const picked = indices ? indices.filter((i) => s.log[i]) : s.log.map((_, i) => i);
     const body = picked.length
@@ -368,7 +369,7 @@ function tidyNativePopup(popup, POPUP_RESULT) {
 
 /* ---------------- 새로고침 방지 ---------------- */
 // 어떤 새로고침도 막거나 취소하지 않음 (실리태번·확장·당겨서·F5 모두 그대로 됨).
-// 폰이 백그라운드 탭을 종료·동결해서 생기는 새로고침을 줄이려고, 탭이 '활동 중'으로 보이게 하는 연결 유지(WebRTC)와 Web Lock 을 씀.
+// 폰이 백그라운드 탭을 종료·동결해서 생기는 새로고침을 줄이려고 Web Lock 을 씀.
 // onNavigate 는 막지 않고 누가 새로고침했는지만 기록해 둠 (기록 탭용, 주소·경로는 남기지 않음).
 
 function onNavigate(e) {
@@ -390,7 +391,7 @@ function acquireLock() {
     const ac = new AbortController();
     lockAbort = ac;
     navigator.locks
-        .request(`rf-keepalive-${Math.random().toString(36).slice(2)}`, { signal: ac.signal }, () =>
+        .request(myLockName, { signal: ac.signal }, () =>
             new Promise((resolve) => ac.signal.addEventListener('abort', resolve, { once: true })))
         .catch((err) => {
             if (err?.name === 'AbortError' || lockErrNoted) return;
@@ -404,16 +405,6 @@ function releaseLock() {
     lockAbort = null;
 }
 
-// 안드로이드/삼성 인터넷에서 백그라운드 WebRTC가 오히려 25초~1분대 조기 종료를 유발해 미사용 처리
-function rtcState() {
-    return '미사용';
-}
-
-function stopKeepAlive() {
-    try { rtc?.a.close(); rtc?.b.close(); } catch { /* 무시 */ }
-    rtc = null;
-}
-
 // 방지 기능은 '새로고침 활성화'와 상관없이 자기 설정(guard)만 따름
 function applyGuard() {
     const on = getSettings().guard;
@@ -423,7 +414,6 @@ function applyGuard() {
 
     if (!on) {
         releaseLock();
-        stopKeepAlive();
         return;
     }
     nav?.addEventListener('navigate', onNavigate);
@@ -447,7 +437,6 @@ function beat(why) {
             hiddenAt: lastHiddenAt,
             freezeAt: lastFreezeAt,
             unl: unloading,
-            rtc: rtcState(),
         }));
     } catch { /* 무시 */ }
 }
@@ -468,7 +457,7 @@ function startHeartbeat() {
         if (getSettings().guard && lastFreezeAt && Date.now() - lastFreezeAt >= FREEZE_LOG_MIN_MS) {
             const s = getSettings();
             s.log = s.log.filter((item) => !isFreezeLog(item));
-            addLog('info', '동결 후 복귀', `동결 시간: 약 ${fmtDur(Date.now() - lastFreezeAt)}\n연결 유지: ${rtcState()}`);
+            addLog('info', '동결 후 복귀', `동결 시간: 약 ${fmtDur(Date.now() - lastFreezeAt)}`);
         }
         lastFreezeAt = 0;
         beat('resume');
@@ -506,12 +495,14 @@ function checkLoadReason() {
         addLog('info', '코드 새로고침', '실리태번 또는 다른 확장이 실행한 새로고침');
         return;
     }
-    if (!getSettings().guard) return;
-
     const nav = performance.getEntriesByType?.('navigation')?.[0];
     const type = nav?.type || '?';
     const discarded = !!document.wasDiscarded;
     const abrupt = !!prev && !prev.unl; // 이전 페이지가 '닫히는 과정' 없이 사라짐
+    const coldKill = !prev;             // PWA 완전 종료 후 재실행 등으로 sessionStorage 비어 있음
+    if (discarded || abrupt || coldKill) forcedReload = true;
+
+    if (!getSettings().guard) return;
     if (!discarded && type !== 'reload' && !abrupt) return;
 
     const lines = [`불러온 방식: ${type} / 탭 폐기됨: ${discarded ? '예' : '아니오'}`];
@@ -519,14 +510,12 @@ function checkLoadReason() {
         lines.push(`이전 페이지 마지막 신호: ${fmtDur(now - prev.t)} 전 (${prev.why}, 화면 ${prev.vis === 'hidden' ? '숨김' : '보임'}${prev.unl ? ', 닫히는 중' : ''})`);
         if (prev.vis === 'hidden' && prev.hiddenAt) lines.push(`화면이 숨겨진 뒤 경과: ${fmtDur(now - prev.hiddenAt)}`);
         if (prev.freezeAt) lines.push(`동결(freeze) 기록: ${fmtDur(now - prev.freezeAt)} 전`);
-        lines.push(`연결 유지: ${prev.rtc || '기록 없음'}`);
     } else {
         lines.push('이전 페이지 신호 없음 (이 탭에서 처음 열렸거나 저장소가 비었어요)');
     }
 
     // 사용자가 한 게 아닌데 페이지가 사라진 경우만 '실패'
     if (discarded || abrupt) {
-        forcedReload = true;
         let guess;
         if (discarded) guess = '브라우저가 메모리 정리를 위해 탭을 폐기했다가 다시 불러왔어요';
         else if (prev.vis === 'hidden') guess = '백그라운드에 있는 동안 브라우저나 폰이 탭을 강제로 종료한 것 같아요';
@@ -643,10 +632,8 @@ function refreshUI() {
 
     $('#rf_wand_container').toggle(s.enabled);
     if (!s.protect) {
-        try {
-            sessionStorage.removeItem(DRAFT_KEY);
-            sessionStorage.removeItem(STREAM_KEY);
-        } catch { /* 무시 */ }
+        clearDraft();
+        clearStreamSnapshot();
     }
     updateTabs();
     applyGuard();
@@ -655,26 +642,67 @@ function refreshUI() {
 
 /* ---------------- 입력·출력 보호 ---------------- */
 
+function writeTemp(key, payload) {
+    const raw = JSON.stringify(payload);
+    try { sessionStorage.setItem(key, raw); } catch { /* 무시 */ }
+    try { localStorage.setItem(key, raw); } catch { /* 무시 */ }
+}
+
+async function hasOtherTabLock() {
+    try {
+        if (!navigator.locks?.query) return false;
+        const state = await navigator.locks.query();
+        return (state?.held || []).some((l) => l.name?.startsWith('rf-keepalive-') && l.name !== myLockName);
+    } catch { return false; }
+}
+
+async function readTempSafe(key) {
+    try {
+        const raw = sessionStorage.getItem(key);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed?.t && Date.now() - parsed.t <= PROTECT_TTL_MS) return parsed;
+        }
+    } catch { /* 무시 */ }
+    if (await hasOtherTabLock()) return null;
+    try {
+        const raw = localStorage.getItem(key);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed?.t && Date.now() - parsed.t <= PROTECT_TTL_MS) return parsed;
+        }
+    } catch { /* 무시 */ }
+    return null;
+}
+
+function removeTemp(key) {
+    try { sessionStorage.removeItem(key); } catch { /* 무시 */ }
+    try { localStorage.removeItem(key); } catch { /* 무시 */ }
+}
+
+function clearDraft() {
+    clearTimeout(draftTimer);
+    removeTemp(DRAFT_KEY);
+}
+
 function syncDraft() {
     if (!getSettings().protect) return;
     const ta = document.getElementById('send_textarea');
     if (!ta) return;
-    try {
-        if (ta.value) sessionStorage.setItem(DRAFT_KEY, ta.value);
-        else sessionStorage.removeItem(DRAFT_KEY);
-    } catch { /* 무시 */ }
+    if (ta.value) writeTemp(DRAFT_KEY, { t: Date.now(), text: ta.value });
+    else clearDraft();
 }
 
-function restoreDraft() {
+async function restoreDraft() {
     if (!getSettings().protect) return;
+    if (!forcedReload) { clearDraft(); return; }
     const ta = document.getElementById('send_textarea');
     if (!ta || ta.value) return;
-    try {
-        const saved = sessionStorage.getItem(DRAFT_KEY);
-        if (!saved) return;
-        ta.value = saved;
-        ta.dispatchEvent(new Event('input', { bubbles: true }));
-    } catch { /* 무시 */ }
+    const saved = await readTempSafe(DRAFT_KEY);
+    if (!saved?.text || ta.value) return;
+    ta.value = saved.text;
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    addLog('info', '입력창 복구', `임시저장된 작성 글을 되살렸어요 (${saved.text.length}자)`);
 }
 
 function saveStreamSnapshot(st, force = false) {
@@ -682,35 +710,31 @@ function saveStreamSnapshot(st, force = false) {
     const now = Date.now();
     if (!force && now - lastStreamSave < 1000) return;
     lastStreamSave = now;
-    try {
-        const chatArr = Array.isArray(st?.chat) ? st.chat : [];
-        const last = chatArr.at(-1);
-        const chatText = (streamStartLen >= 0 && chatArr.length > streamStartLen && last && !last.is_user && last.mes) ? last.mes : '';
-        const text = chatText || streamText;
-        if (!text) return;
-        sessionStorage.setItem(STREAM_KEY, JSON.stringify({
-            t: now,
-            chatId: st?.getCurrentChatId?.() || '',
-            len: chatArr.length,
-            text,
-        }));
-    } catch { /* 무시 */ }
+    const chatArr = Array.isArray(st?.chat) ? st.chat : [];
+    const last = chatArr.at(-1);
+    const chatText = (streamStartLen >= 0 && chatArr.length > streamStartLen && last && !last.is_user && last.mes) ? last.mes : '';
+    const text = chatText || streamText;
+    if (!text) return;
+    writeTemp(STREAM_KEY, {
+        t: now,
+        chatId: st?.getCurrentChatId?.() || '',
+        len: chatArr.length,
+        text,
+    });
 }
 
 function clearStreamSnapshot() {
     generating = false;
     streamText = '';
     streamStartLen = -1;
-    try { sessionStorage.removeItem(STREAM_KEY); } catch { /* 무시 */ }
+    removeTemp(STREAM_KEY);
 }
 
 async function restoreStreamIfNeeded(st) {
-    if (!getSettings().protect || !forcedReload) return;
-    let saved = null;
-    try {
-        saved = JSON.parse(sessionStorage.getItem(STREAM_KEY) || 'null');
-        sessionStorage.removeItem(STREAM_KEY);
-    } catch { return; }
+    if (!getSettings().protect) return;
+    if (!forcedReload) { removeTemp(STREAM_KEY); return; }
+    const saved = await readTempSafe(STREAM_KEY);
+    removeTemp(STREAM_KEY);
     if (!saved?.text) return;
 
     // 채팅이 아직 불러와지는 중일 수 있어 짧게 대기
@@ -735,12 +759,21 @@ async function restoreStreamIfNeeded(st) {
     st.chat.push(msg);
     if (typeof st.addOneMessage === 'function') st.addOneMessage(msg);
     if (typeof st.saveChatConditional === 'function') st.saveChatConditional();
+    addLog('info', '출력 복구', `출력 중이던 AI 답변을 되살렸어요 (${saved.text.length}자)`);
 }
 
 async function initProtect() {
+    const flushDraft = () => { clearTimeout(draftTimer); syncDraft(); };
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flushDraft();
+    });
+    window.addEventListener('pagehide', flushDraft);
+
     restoreDraft();
     document.addEventListener('input', (e) => {
-        if (e.target?.id === 'send_textarea') syncDraft();
+        if (e.target?.id !== 'send_textarea') return;
+        clearTimeout(draftTimer);
+        draftTimer = setTimeout(syncDraft, 300);
     });
     document.addEventListener('click', (e) => {
         if (e.target?.closest?.('#send_but')) setTimeout(syncDraft, 120);
@@ -753,17 +786,20 @@ async function initProtect() {
         const st = await import('../../../../script.js');
         const { eventSource, event_types } = st;
         if (eventSource && event_types) {
-            eventSource.on(event_types.GENERATION_STARTED, () => {
+            eventSource.on(event_types.GENERATION_STARTED, (type, _params, dryRun) => {
+                if (type === 'quiet' || dryRun) return;
                 generating = true;
                 streamText = '';
                 streamStartLen = Array.isArray(st?.chat) ? st.chat.length : -1;
             });
             if (event_types.STREAM_TOKEN_RECEIVED) {
                 eventSource.on(event_types.STREAM_TOKEN_RECEIVED, (text) => {
+                    if (!generating) return;
                     if (typeof text === 'string' && text.length >= streamText.length) streamText = text;
                     saveStreamSnapshot(st, false);
                 });
             }
+            if (event_types.MESSAGE_SENT) eventSource.on(event_types.MESSAGE_SENT, () => setTimeout(syncDraft, 120));
             eventSource.on(event_types.GENERATION_ENDED, clearStreamSnapshot);
             if (event_types.GENERATION_STOPPED) eventSource.on(event_types.GENERATION_STOPPED, clearStreamSnapshot);
             if (event_types.MESSAGE_RECEIVED) eventSource.on(event_types.MESSAGE_RECEIVED, clearStreamSnapshot);
