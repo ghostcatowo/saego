@@ -1,6 +1,6 @@
 /**
  * 새로고침 (refresh_button)
- * 코드 버전: v1.9.8
+ * 코드 버전: v1.9.9
  *
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것!
  *   - style.css 맨 위 버전, 아래 VERSION 도 같은 숫자로 같이 올리기
@@ -9,7 +9,7 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const VERSION = 'v1.9.8';
+const VERSION = 'v1.9.9';
 const MODULE = 'refresh_button';
 const NAME = '새로고침';
 const FLAG = 'rf_manual_reload';   // 버튼으로 직접 새로고침했다는 표시(시각)
@@ -44,6 +44,14 @@ function getSettings() {
     }
     if ('keepAlive' in s) delete s.keepAlive; // 삭제된 기능의 옛 설정 정리
     if (!Array.isArray(s.log)) s.log = [];
+    let seenFreeze = false;
+    s.log = s.log.filter((item) => {
+        if (item?.type === 'info' && String(item.text || '').startsWith('동결됐다가 무사히 돌아왔어요')) {
+            if (seenFreeze) return false;
+            seenFreeze = true;
+        }
+        return true;
+    });
     if (s.log.length > LOG_MAX) s.log.length = LOG_MAX;
     return s;
 }
@@ -478,8 +486,12 @@ function startHeartbeat() {
     window.addEventListener('pageshow', () => { unloading = ''; beat('pageshow'); });
     document.addEventListener('freeze', () => { lastFreezeAt = Date.now(); beat('freeze'); });
     document.addEventListener('resume', () => {
-        // 오래(5분 이상) 동결됐다가 새로고침 없이 돌아온 경우만 남겨서, 연결 유지가 효과 있는지 확인할 수 있게 함
-        if (lastFreezeAt && Date.now() - lastFreezeAt >= FREEZE_LOG_MIN_MS) addLog('info', `동결됐다가 무사히 돌아왔어요 (약 ${fmtDur(Date.now() - lastFreezeAt)} 동결)`, `연결 유지: ${rtcState()}`);
+        // 오래(5분 이상) 동결됐다가 새로고침 없이 돌아온 경우만 남기고, 동결 기록은 최신 1개만 유지
+        if (lastFreezeAt && Date.now() - lastFreezeAt >= FREEZE_LOG_MIN_MS) {
+            const s = getSettings();
+            s.log = s.log.filter((item) => !(item?.type === 'info' && String(item.text || '').startsWith('동결됐다가 무사히 돌아왔어요')));
+            addLog('info', `동결됐다가 무사히 돌아왔어요 (약 ${fmtDur(Date.now() - lastFreezeAt)} 동결)`, `연결 유지: ${rtcState()}`);
+        }
         lastFreezeAt = 0;
         beat('resume');
     });
@@ -541,7 +553,6 @@ function checkLoadReason() {
         else if (prev.vis === 'hidden') guess = '백그라운드에 있는 동안 브라우저나 폰이 탭을 강제로 종료한 것 같아요';
         else guess = '페이지가 갑자기 종료됐어요 (충돌·메모리 부족 등)';
         addLog('fail', `막지 못한 새로고침 — ${guess}`, lines.join('\n'));
-        if (typeof toastr !== 'undefined') toastr.warning('새로고침 방어 실패 🫠', NAME);
         return;
     }
 
