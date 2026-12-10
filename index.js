@@ -1,6 +1,6 @@
 /**
  * 새로고침 (refresh_button)
- * 코드 버전: v1.9.20
+ * 코드 버전: v1.9.21
  *
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것!
  *   - style.css 맨 위 버전, 아래 VERSION 도 같은 숫자로 같이 올리기
@@ -9,7 +9,7 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const VERSION = 'v1.9.20';
+const VERSION = 'v1.9.21';
 const MODULE = 'refresh_button';
 const SELF_PATH = (() => {
     try { return new URL('.', import.meta.url).pathname; } catch { return ''; }
@@ -568,7 +568,7 @@ function buildSettingsHtml() {
                     ${segBlock('guard', '새로고침 방지',
                         '백그라운드 강제 새로고침을 줄여줘요.')}
                     ${segBlock('protect', '입력·출력 복구',
-                        '강제 새로고침으로 날아간 입력창 글과<br>끊긴 AI 답변을 자동으로 되살려요.')}
+                        '강제 새로고침 시 쓰던 입력창 글과<br>생성되던 답변을 끊긴 지점까지 복구해요.')}
                     <div class="rf-legend">
                         초록 = 방지 켜짐 · 빨강 = 방지 꺼짐<br>
                         노랑 = 방지 켜짐 · 새로고침 꺼짐
