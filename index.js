@@ -1,6 +1,6 @@
 /**
  * 새로고침 (refresh_button)
- * 코드 버전: v1.9.9
+ * 코드 버전: v1.9.10
  *
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것!
  *   - style.css 맨 위 버전, 아래 VERSION 도 같은 숫자로 같이 올리기
@@ -9,8 +9,11 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const VERSION = 'v1.9.9';
+const VERSION = 'v1.9.10';
 const MODULE = 'refresh_button';
+const SELF_PATH = (() => {
+    try { return new URL('.', import.meta.url).pathname; } catch { return ''; }
+})();
 const NAME = '새로고침';
 const FLAG = 'rf_manual_reload';   // 버튼으로 직접 새로고침했다는 표시(시각)
 const CODE_FLAG = 'rf_code_reload';   // 코드(실리태번·확장)가 일으킨 새로고침 표시(시각)
@@ -105,11 +108,16 @@ function logErr(label, err) {
 }
 
 // 이 확장에서 난 오류만 기록 (다른 확장의 오류까지 쌓이지 않게)
+function isOwnSource(text) {
+    const s = String(text || '');
+    return s.includes(MODULE) || (SELF_PATH && s.includes(SELF_PATH));
+}
+
 function captureOwnErrors() {
     window.addEventListener('error', (e) => {
         try {
             const stack = String(e.error?.stack || '');
-            if (!String(e.filename || '').includes(MODULE) && !stack.includes(MODULE)) return;
+            if (!isOwnSource(e.filename) && !isOwnSource(stack)) return;
             addLog('error', `오류: ${stripPaths(e.message)}`, stripPaths(`${e.filename}:${e.lineno}:${e.colno}\n${stack.split('\n').slice(0, 6).join('\n')}`));
         } catch { /* 무시 */ }
     });
@@ -117,7 +125,7 @@ function captureOwnErrors() {
         try {
             const r = e.reason;
             const stack = String(r?.stack || '');
-            if (!stack.includes(MODULE)) return;
+            if (!isOwnSource(stack)) return;
             addLog('error', `처리 안 된 오류: ${stripPaths(r?.message || r)}`, stripPaths(stack.split('\n').slice(0, 6).join('\n')));
         } catch { /* 무시 */ }
     });
@@ -149,7 +157,7 @@ function renderLog() {
     s.log.forEach((item, i) => {
         const det = document.createElement('details');
         det.className = `rf-log rf-log-${item.type}`;
-        det.dataset.k = String(item.t);
+        det.dataset.k = `${item.t}:${item.type}:${i}`;
         if (opened.has(det.dataset.k)) det.open = true;
 
         const sum = document.createElement('summary');
@@ -300,28 +308,26 @@ async function requestReload() {
 /* ---------------- 확인 팝업 (실리태번 기본 팝업) ---------------- */
 
 async function askConfirm() {
+    popupOpen = true;
     try {
         const { callGenericPopup, POPUP_TYPE, POPUP_RESULT } = await import('../../../popup.js');
-        popupOpen = true;
-        try {
-            const result = await callGenericPopup(
-                '<div class="rf-native-text">새로고침 할래?</div>',
-                POPUP_TYPE.CONFIRM,
-                '',
-                {
-                    okButton: '응',
-                    cancelButton: '아니',
-                    onOpen: (popup) => tidyNativePopup(popup, POPUP_RESULT),
-                },
-            );
-            return result === POPUP_RESULT.AFFIRMATIVE;
-        } finally {
-            popupOpen = false;
-        }
+        const result = await callGenericPopup(
+            '<div class="rf-native-text">새로고침 할래?</div>',
+            POPUP_TYPE.CONFIRM,
+            '',
+            {
+                okButton: '응',
+                cancelButton: '아니',
+                onOpen: (popup) => tidyNativePopup(popup, POPUP_RESULT),
+            },
+        );
+        return result === POPUP_RESULT.AFFIRMATIVE;
     } catch (err) {
         console.warn(`[${NAME}] 기본 팝업을 못 써서 브라우저 확인창을 사용해요`, err);
         logErr('기본 팝업을 못 써서 브라우저 확인창으로 대신했어요', err);
         return window.confirm('새로고침 할래?');
+    } finally {
+        popupOpen = false;
     }
 }
 
@@ -399,26 +405,40 @@ function stopKeepAlive() {
 
 async function startKeepAlive() {
     if (rtc || typeof RTCPeerConnection === 'undefined') return;
+    let a = null;
+    let b = null;
+    let pair = null;
+    const stale = () => rtc !== pair;
     try {
-        const a = new RTCPeerConnection({ iceServers: [] });
-        const b = new RTCPeerConnection({ iceServers: [] });
-        rtc = { a, b };
-        a.onicecandidate = (e) => { if (e.candidate) b.addIceCandidate(e.candidate).catch(() => {}); };
-        b.onicecandidate = (e) => { if (e.candidate) a.addIceCandidate(e.candidate).catch(() => {}); };
+        a = new RTCPeerConnection({ iceServers: [] });
+        b = new RTCPeerConnection({ iceServers: [] });
+        pair = { a, b };
+        rtc = pair;
+        a.onicecandidate = (e) => { if (!stale() && e.candidate) b.addIceCandidate(e.candidate).catch(() => {}); };
+        b.onicecandidate = (e) => { if (!stale() && e.candidate) a.addIceCandidate(e.candidate).catch(() => {}); };
         b.onconnectionstatechange = () => {
-            if (b.connectionState === 'failed' && !rtcErrNoted) {
+            if (!stale() && b.connectionState === 'failed' && !rtcErrNoted) {
                 rtcErrNoted = true;
                 addLog('error', '연결 유지(WebRTC) 연결이 실패했어요', '네트워크 연결이 없거나 브라우저가 막았을 수 있어요');
             }
         };
         a.createDataChannel('rf-keep');
         const offer = await a.createOffer();
+        if (stale()) { try { a.close(); b.close(); } catch { /* 무시 */ } return; }
         await a.setLocalDescription(offer);
+        if (stale()) { try { a.close(); b.close(); } catch { /* 무시 */ } return; }
         await b.setRemoteDescription(offer);
-        const answer = await b.createAnswer();
+        if (stale()) { try { a.close(); b.close(); } catch { /* 무시 */ } return; }
+        const answer = await a.createAnswer();
+        if (stale()) { try { a.close(); b.close(); } catch { /* 무시 */ } return; }
         await b.setLocalDescription(answer);
+        if (stale()) { try { a.close(); b.close(); } catch { /* 무시 */ } return; }
         await a.setRemoteDescription(answer);
     } catch (err) {
+        if (stale()) {
+            try { a?.close(); b?.close(); } catch { /* 무시 */ }
+            return;
+        }
         stopKeepAlive();
         if (!rtcErrNoted) {
             rtcErrNoted = true;
@@ -486,8 +506,8 @@ function startHeartbeat() {
     window.addEventListener('pageshow', () => { unloading = ''; beat('pageshow'); });
     document.addEventListener('freeze', () => { lastFreezeAt = Date.now(); beat('freeze'); });
     document.addEventListener('resume', () => {
-        // 오래(5분 이상) 동결됐다가 새로고침 없이 돌아온 경우만 남기고, 동결 기록은 최신 1개만 유지
-        if (lastFreezeAt && Date.now() - lastFreezeAt >= FREEZE_LOG_MIN_MS) {
+        // 방지가 켜져 있고 오래(5분 이상) 동결됐다가 새로고침 없이 돌아온 경우만 남기고, 동결 기록은 최신 1개만 유지
+        if (getSettings().guard && lastFreezeAt && Date.now() - lastFreezeAt >= FREEZE_LOG_MIN_MS) {
             const s = getSettings();
             s.log = s.log.filter((item) => !(item?.type === 'info' && String(item.text || '').startsWith('동결됐다가 무사히 돌아왔어요')));
             addLog('info', `동결됐다가 무사히 돌아왔어요 (약 ${fmtDur(Date.now() - lastFreezeAt)} 동결)`, `연결 유지: ${rtcState()}`);
@@ -668,6 +688,7 @@ function refreshUI() {
 captureOwnErrors();
 
 jQuery(() => {
+    if (document.querySelector('.rf-settings')) return;
     getSettings();
 
     const host = document.getElementById('extensions_settings2')
@@ -683,7 +704,14 @@ jQuery(() => {
                     <span>${NAME}</span>
                 </div>
             </div>`);
-        $('#rf_wand_btn').on('click', requestReload);
+        $('#rf_wand_btn')
+            .on('click', requestReload)
+            .on('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    requestReload();
+                }
+            });
     }
 
     const $root = $('.rf-settings');
@@ -702,6 +730,11 @@ jQuery(() => {
     $root.on('click', '.rf-clear', () => {
         getSettings().log = [];
         saveSettingsDebounced();
+        const raw = document.querySelector('.rf-settings .rf-log-raw');
+        if (raw) {
+            raw.value = '';
+            raw.classList.remove('rf-show');
+        }
         renderLog();
     });
 
