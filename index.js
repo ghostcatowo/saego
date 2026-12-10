@@ -1,6 +1,6 @@
 /**
  * 새로고침 (refresh_button)
- * 코드 버전: v1.9.11
+ * 코드 버전: v1.9.12
  *
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것!
  *   - style.css 맨 위 버전, 아래 VERSION 도 같은 숫자로 같이 올리기
@@ -9,7 +9,7 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const VERSION = 'v1.9.11';
+const VERSION = 'v1.9.12';
 const MODULE = 'refresh_button';
 const SELF_PATH = (() => {
     try { return new URL('.', import.meta.url).pathname; } catch { return ''; }
@@ -39,6 +39,11 @@ let unloading = '';          // '' | 'pagehide' | 'bfcache'
 
 /* ---------------- 설정 ---------------- */
 
+function isFreezeLog(item) {
+    const t = String(item?.text || '');
+    return item?.type === 'info' && (t.startsWith('동결 후 복귀') || t.startsWith('동결됐다가 무사히 돌아왔어요'));
+}
+
 function getSettings() {
     if (!extension_settings[MODULE]) extension_settings[MODULE] = {};
     const s = extension_settings[MODULE];
@@ -49,7 +54,7 @@ function getSettings() {
     if (!Array.isArray(s.log)) s.log = [];
     let seenFreeze = false;
     s.log = s.log.filter((item) => {
-        if (item?.type === 'info' && String(item.text || '').startsWith('동결됐다가 무사히 돌아왔어요')) {
+        if (isFreezeLog(item)) {
             if (seenFreeze) return false;
             seenFreeze = true;
         }
@@ -119,7 +124,7 @@ function captureOwnErrors() {
         try {
             const stack = String(e.error?.stack || '');
             if (!isOwnSource(e.filename) && !isOwnSource(stack)) return;
-            addLog('error', `오류: ${stripPaths(e.message)}`, stripPaths(`${e.filename}:${e.lineno}:${e.colno}\n${stack.split('\n').slice(0, 6).join('\n')}`));
+            addLog('error', '확장 오류', stripPaths(`${e.message}\n${e.filename}:${e.lineno}:${e.colno}\n${stack.split('\n').slice(0, 6).join('\n')}`));
         } catch { /* 무시 */ }
     });
     window.addEventListener('unhandledrejection', (e) => {
@@ -127,7 +132,7 @@ function captureOwnErrors() {
             const r = e.reason;
             const stack = String(r?.stack || '');
             if (!isOwnSource(stack)) return;
-            addLog('error', `처리 안 된 오류: ${stripPaths(r?.message || r)}`, stripPaths(stack.split('\n').slice(0, 6).join('\n')));
+            addLog('error', '처리 안 된 오류', stripPaths(`${r?.message || r}\n${stack.split('\n').slice(0, 6).join('\n')}`));
         } catch { /* 무시 */ }
     });
 }
@@ -325,7 +330,7 @@ async function askConfirm() {
         return result === POPUP_RESULT.AFFIRMATIVE;
     } catch (err) {
         console.warn(`[${NAME}] 기본 팝업을 못 써서 브라우저 확인창을 사용해요`, err);
-        logErr('기본 팝업을 못 써서 브라우저 확인창으로 대신했어요', err);
+        logErr('기본 팝업 실패', err);
         return window.confirm('새로고침 할래?');
     } finally {
         popupOpen = false;
@@ -383,7 +388,7 @@ function acquireLock() {
         .catch((err) => {
             if (err?.name === 'AbortError' || lockErrNoted) return;
             lockErrNoted = true;
-            logErr('Web Lock을 잡지 못했어요', err);
+            logErr('Web Lock 실패', err);
         });
 }
 
@@ -420,7 +425,7 @@ async function startKeepAlive() {
         b.onconnectionstatechange = () => {
             if (!stale() && b.connectionState === 'failed' && !rtcErrNoted) {
                 rtcErrNoted = true;
-                addLog('error', '연결 유지(WebRTC) 연결이 실패했어요', '네트워크 연결이 없거나 브라우저가 막았을 수 있어요');
+                addLog('error', 'WebRTC 연결 실패', '네트워크 연결이 없거나 브라우저가 막았을 수 있어요');
             }
         };
         a.createDataChannel('rf-keep');
@@ -443,7 +448,7 @@ async function startKeepAlive() {
         stopKeepAlive();
         if (!rtcErrNoted) {
             rtcErrNoted = true;
-            logErr('연결 유지(WebRTC)를 시작하지 못했어요', err);
+            logErr('WebRTC 시작 실패', err);
         }
     }
 }
@@ -510,8 +515,8 @@ function startHeartbeat() {
         // 방지가 켜져 있고 오래(5분 이상) 동결됐다가 새로고침 없이 돌아온 경우만 남기고, 동결 기록은 최신 1개만 유지
         if (getSettings().guard && lastFreezeAt && Date.now() - lastFreezeAt >= FREEZE_LOG_MIN_MS) {
             const s = getSettings();
-            s.log = s.log.filter((item) => !(item?.type === 'info' && String(item.text || '').startsWith('동결됐다가 무사히 돌아왔어요')));
-            addLog('info', `동결됐다가 무사히 돌아왔어요 (약 ${fmtDur(Date.now() - lastFreezeAt)} 동결)`, `연결 유지: ${rtcState()}`);
+            s.log = s.log.filter((item) => !isFreezeLog(item));
+            addLog('info', '동결 후 복귀', `동결 시간: 약 ${fmtDur(Date.now() - lastFreezeAt)}\n연결 유지: ${rtcState()}`);
         }
         lastFreezeAt = 0;
         beat('resume');
@@ -538,15 +543,15 @@ function checkLoadReason() {
 
     // 15초 안에 한 것만 '직접'으로 인정
     if (manualAt && now - manualAt < 15000) {
-        addLog('warn', '직접 새로고침했어요 (새로고침 버튼)');
+        addLog('warn', '직접 새로고침', '경로: 확장 새로고침 버튼');
         return;
     }
     if (userAt && now - userAt < 15000) {
-        addLog('warn', '직접 새로고침했어요 (당겨서·F5 등)');
+        addLog('warn', '직접 새로고침', '경로: 당겨서·F5 등 브라우저 새로고침');
         return;
     }
     if (codeInfo && now - codeInfo.t < 15000) {
-        addLog('info', '코드가 일으킨 새로고침이에요 (실리태번·확장이 필요해서 한 것)');
+        addLog('info', '코드 새로고침', '실리태번 또는 다른 확장이 실행한 새로고침');
         return;
     }
     if (!getSettings().guard) return;
@@ -573,12 +578,12 @@ function checkLoadReason() {
         if (discarded) guess = '브라우저가 메모리 정리를 위해 탭을 폐기했다가 다시 불러왔어요';
         else if (prev.vis === 'hidden') guess = '백그라운드에 있는 동안 브라우저나 폰이 탭을 강제로 종료한 것 같아요';
         else guess = '페이지가 갑자기 종료됐어요 (충돌·메모리 부족 등)';
-        addLog('fail', `막지 못한 새로고침 — ${guess}`, lines.join('\n'));
+        addLog('fail', '백그라운드 탭 종료', `원인 추정: ${guess}\n${lines.join('\n')}`);
         return;
     }
 
     // 정상적으로 닫히고 다시 열렸다면 직접 한 새로고침일 수 있어서 실패로 치지 않음
-    addLog('warn', '새로고침됐어요 — 직접 한 것인지 확인하지 못했어요', lines.join('\n'));
+    addLog('warn', '원인 미확인 새로고침', `원인 추정: 직접 실행 여부 확인 불가\n${lines.join('\n')}`);
 }
 
 /* ---------------- UI ---------------- */
