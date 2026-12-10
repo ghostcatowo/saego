@@ -1,6 +1,6 @@
 /**
  * 새로고침 (refresh_button)
- * 코드 버전: v1.9.12
+ * 코드 버전: v1.9.14
  *
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것!
  *   - style.css 맨 위 버전, 아래 VERSION 도 같은 숫자로 같이 올리기
@@ -9,7 +9,7 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const VERSION = 'v1.9.12';
+const VERSION = 'v1.9.14';
 const MODULE = 'refresh_button';
 const SELF_PATH = (() => {
     try { return new URL('.', import.meta.url).pathname; } catch { return ''; }
@@ -19,13 +19,18 @@ const FLAG = 'rf_manual_reload';   // 버튼으로 직접 새로고침했다는 
 const CODE_FLAG = 'rf_code_reload';   // 코드(실리태번·확장)가 일으킨 새로고침 표시(시각)
 const USER_FLAG = 'rf_user_reload'; // 당겨서·F5 등 사용자가 브라우저로 한 새로고침(확인됨) 표시(시각)
 const ALIVE = 'rf_page_alive';     // 페이지가 마지막으로 살아 있던 때의 상태(탭 단위로 저장)
+const DRAFT_KEY = 'rf_draft';        // 입력창 임시저장
+const STREAM_KEY = 'rf_stream';      // 출력 중이던 AI 답변 임시저장
 const LOG_MAX = 20;
 const FREEZE_LOG_MIN_MS = 5 * 60 * 1000; // 이 시간 이상 동결됐다가 무사히 돌아온 경우만 기록 (짧은 건 쌓이지 않게)
-const DEFAULTS = { enabled: true, confirm: true, guard: true };
+const DEFAULTS = { enabled: true, confirm: true, guard: true, protect: true };
 const TAGS = { ok: '막음', fail: '실패', warn: '새로고침', error: '오류', info: '참고' };
 
 let popupOpen = false;
 let manualReload = false;
+let forcedReload = false;
+let generating = false;
+let lastStreamSave = 0;
 let lockAbort = null;
 let lockErrNoted = false;
 let rtc = null;              // 탭이 정리되지 않게 하려는 '살아 있는 연결'
@@ -574,6 +579,7 @@ function checkLoadReason() {
 
     // 사용자가 한 게 아닌데 페이지가 사라진 경우만 '실패'
     if (discarded || abrupt) {
+        forcedReload = true;
         let guess;
         if (discarded) guess = '브라우저가 메모리 정리를 위해 탭을 폐기했다가 다시 불러왔어요';
         else if (prev.vis === 'hidden') guess = '백그라운드에 있는 동안 브라우저나 폰이 탭을 강제로 종료한 것 같아요';
@@ -620,13 +626,16 @@ function buildSettingsHtml() {
                         <i class="fa-solid fa-rotate"></i><span>${NAME}</span>
                     </button>
                     ${segBlock('enabled', '새로고침 활성화',
-                        '끄면 새로고침 버튼과 마법봉 메뉴 항목이 사라져요. 새로고침 방지는 따로 켜고 꺼요.')}
+                        '끄면 새로고침 버튼과 마법봉 메뉴를 숨겨요.')}
                     ${segBlock('confirm', '새로고침 팝업',
-                        '켜면 새로고침 전에 한 번 물어봐요. 마법봉 메뉴에도 똑같이 적용돼요.')}
+                        '켜면 새로고침 전에 확인창을 띄워요.')}
                     ${segBlock('guard', '새로고침 방지',
-                        '다른 앱을 쓰는 동안 폰이 탭을 종료해서 새로고침되는 걸 줄여봐요. 어떤 새로고침도 막지는 않아요(당겨서·F5·실리태번 모두 그대로 돼요). 완전히 막을 수는 없어요.')}
+                        '백그라운드 강제 새로고침을 줄여줘요.')}
+                    ${segBlock('protect', '입력·출력 복구',
+                        '강제 새로고침으로 날아간 입력창 글과<br>끊긴 AI 답변을 자동으로 되살려요.')}
                     <div class="rf-legend">
-                        표시등: 초록 = 방지 켜짐 · 노랑 = 방지만 켜짐(새로고침 기능 꺼짐) · 빨강 = 방지 꺼짐
+                        초록 = 방지 켜짐 · 빨강 = 방지 꺼짐<br>
+                        노랑 = 방지 켜짐 · 새로고침 꺼짐
                     </div>
                 </div>
 
@@ -686,9 +695,128 @@ function refreshUI() {
         .attr({ title: labels[state], 'aria-label': labels[state] });
 
     $('#rf_wand_container').toggle(s.enabled);
+    if (!s.protect) {
+        try {
+            sessionStorage.removeItem(DRAFT_KEY);
+            sessionStorage.removeItem(STREAM_KEY);
+        } catch { /* 무시 */ }
+    }
     updateTabs();
     applyGuard();
     renderLog();
+}
+
+/* ---------------- 입력·출력 보호 ---------------- */
+
+function syncDraft() {
+    if (!getSettings().protect) return;
+    const ta = document.getElementById('send_textarea');
+    if (!ta) return;
+    try {
+        if (ta.value) sessionStorage.setItem(DRAFT_KEY, ta.value);
+        else sessionStorage.removeItem(DRAFT_KEY);
+    } catch { /* 무시 */ }
+}
+
+function restoreDraft() {
+    if (!getSettings().protect) return;
+    const ta = document.getElementById('send_textarea');
+    if (!ta || ta.value) return;
+    try {
+        const saved = sessionStorage.getItem(DRAFT_KEY);
+        if (!saved) return;
+        ta.value = saved;
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+    } catch { /* 무시 */ }
+}
+
+function saveStreamSnapshot(st, force = false) {
+    if (!getSettings().protect || !generating) return;
+    const now = Date.now();
+    if (!force && now - lastStreamSave < 1000) return;
+    lastStreamSave = now;
+    try {
+        const chatArr = Array.isArray(st?.chat) ? st.chat : [];
+        const last = chatArr.at(-1);
+        const domText = [...document.querySelectorAll('#chat .mes[is_user="false"] .mes_text')].at(-1)?.textContent || '';
+        const text = (last && !last.is_user && last.mes) ? last.mes : domText;
+        if (!text) return;
+        sessionStorage.setItem(STREAM_KEY, JSON.stringify({
+            t: now,
+            chatId: st?.getCurrentChatId?.() || '',
+            len: chatArr.length,
+            text,
+        }));
+    } catch { /* 무시 */ }
+}
+
+function clearStreamSnapshot() {
+    generating = false;
+    try { sessionStorage.removeItem(STREAM_KEY); } catch { /* 무시 */ }
+}
+
+async function restoreStreamIfNeeded(st) {
+    if (!getSettings().protect || !forcedReload) return;
+    let saved = null;
+    try {
+        saved = JSON.parse(sessionStorage.getItem(STREAM_KEY) || 'null');
+        sessionStorage.removeItem(STREAM_KEY);
+    } catch { return; }
+    if (!saved?.text) return;
+
+    // 채팅이 아직 불러와지는 중일 수 있어 짧게 대기
+    for (let i = 0; i < 20; i++) {
+        if (Array.isArray(st?.chat) && st.chat.length > 0) break;
+        await new Promise((r) => setTimeout(r, 250));
+    }
+    if (!Array.isArray(st?.chat) || !st.chat.length) return;
+    const curId = st?.getCurrentChatId?.() || '';
+    if (saved.chatId && curId && saved.chatId !== curId) return;
+
+    const last = st.chat.at(-1);
+    if (!last || !last.is_user) return; // 이미 AI 답변이 저장돼 있으면 건드리지 않음
+
+    const msg = {
+        name: st.name2 || 'AI',
+        is_user: false,
+        is_system: false,
+        send_date: Date.now(),
+        mes: saved.text,
+    };
+    st.chat.push(msg);
+    if (typeof st.addOneMessage === 'function') st.addOneMessage(msg);
+    if (typeof st.saveChatConditional === 'function') st.saveChatConditional();
+}
+
+async function initProtect() {
+    restoreDraft();
+    document.addEventListener('input', (e) => {
+        if (e.target?.id === 'send_textarea') syncDraft();
+    });
+    document.addEventListener('click', (e) => {
+        if (e.target?.closest?.('#send_but')) setTimeout(syncDraft, 120);
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.target?.id === 'send_textarea' && e.key === 'Enter' && !e.shiftKey) setTimeout(syncDraft, 120);
+    });
+
+    try {
+        const st = await import('../../../../script.js');
+        const { eventSource, event_types } = st;
+        if (eventSource && event_types) {
+            eventSource.on(event_types.GENERATION_STARTED, () => { generating = true; });
+            if (event_types.STREAM_TOKEN_RECEIVED) {
+                eventSource.on(event_types.STREAM_TOKEN_RECEIVED, () => saveStreamSnapshot(st, false));
+            }
+            eventSource.on(event_types.GENERATION_ENDED, clearStreamSnapshot);
+            if (event_types.GENERATION_STOPPED) eventSource.on(event_types.GENERATION_STOPPED, clearStreamSnapshot);
+            if (event_types.MESSAGE_RECEIVED) eventSource.on(event_types.MESSAGE_RECEIVED, clearStreamSnapshot);
+        }
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'hidden') saveStreamSnapshot(st, true);
+        });
+        restoreStreamIfNeeded(st);
+    } catch { /* 무시 */ }
 }
 
 captureOwnErrors();
@@ -747,4 +875,5 @@ jQuery(() => {
     checkLoadReason();
     startHeartbeat();
     refreshUI();
+    initProtect();
 });
