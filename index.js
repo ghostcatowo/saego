@@ -1,6 +1,6 @@
 /**
  * 새로고침 (refresh_button)
- * 코드 버전: v1.9.21
+ * 코드 버전: v1.9.22
  *
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것!
  *   - style.css 맨 위 버전, 아래 VERSION 도 같은 숫자로 같이 올리기
@@ -9,7 +9,7 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const VERSION = 'v1.9.21';
+const VERSION = 'v1.9.22';
 const MODULE = 'refresh_button';
 const SELF_PATH = (() => {
     try { return new URL('.', import.meta.url).pathname; } catch { return ''; }
@@ -21,7 +21,10 @@ const USER_FLAG = 'rf_user_reload'; // 당겨서·F5 등 사용자가 브라우�
 const ALIVE = 'rf_page_alive';     // 페이지가 마지막으로 살아 있던 때의 상태(탭 단위로 저장)
 const DRAFT_KEY = 'rf_draft';        // 입력창 임시저장
 const STREAM_KEY = 'rf_stream';      // 출력 중이던 AI 답변 임시저장
+const ALIVE_LS = 'rf_page_alive_ls'; // 같은 기기·같은 앱의 마지막 상태(앱이 통째로 종료돼 탭 저장소가 비었을 때 확인용)
 const LOG_MAX = 20;
+const DETAIL_MAX = 2600;           // 기록 상세 최대 글자 수
+const PAGE_START = Date.now();     // 이 페이지가 열린 시각 (생존 시간 계산용)
 const FREEZE_LOG_MIN_MS = 5 * 60 * 1000; // 이 시간 이상 동결됐다가 무사히 돌아온 경우만 기록 (짧은 건 쌓이지 않게)
 const DEFAULTS = { enabled: true, confirm: true, guard: true, protect: true };
 const TAGS = { ok: '막음', fail: '실패', warn: '새로고침', error: '오류', info: '참고' };
@@ -38,6 +41,12 @@ const myLockName = `rf-keepalive-${Math.random().toString(36).slice(2)}`;
 let lockAbort = null;
 let lockErrNoted = false;
 let draftTimer = null;
+let stRef = null;          // SillyTavern script.js 모듈 (채팅 수 확인용)
+let streamLen = 0;         // 마지막으로 저장한 출력 글자 수
+let tempBlocked = false;   // 다른 탭이 열려 있어서 공용 임시저장을 안 쓴 경우
+let prevBeat = null;       // 이전 페이지의 마지막 신호 (복구 실패 사유 설명용)
+let freezeCount = 0;       // 이 페이지가 동결된 횟수
+let freezeMaxMs = 0;       // 가장 오래 동결됐다가 돌아온 시간
 let activeTab = 'settings';
 
 // 페이지 상태 추적 (새로고침 원인 분석용)
@@ -97,7 +106,7 @@ function addLog(type, text, detail = '') {
     const s = getSettings();
     const now = Date.now();
     text = scrub(text);
-    const d = clip(scrub(detail || ''), 900);
+    const d = clip(scrub(detail || ''), DETAIL_MAX);
     const top = s.log[0];
     if (top && top.type === type && top.text === text && (top.detail || '') === d && now - top.t < 5000) {
         top.n = (top.n || 1) + 1; // 같은 일이 연달아 생기면 ×N 으로 묶기
@@ -226,6 +235,7 @@ function browserInfo() {
     const os = ver(/Android ([\d.]+)/) ? `안드로이드 ${ver(/Android ([\d.]+)/)}`
         : ver(/OS ([\d_]+) like Mac/) ? `iOS ${ver(/OS ([\d_]+) like Mac/).replace(/_/g, '.')}`
         : /Windows/.test(ua) ? '윈도우' : /Mac OS X/.test(ua) ? '맥' : /Linux/.test(ua) ? '리눅스' : '';
+    if (name === '크롬' && navigator.brave) name = '브레이브';
     if (!name) return ua; // 처음 보는 브라우저는 원본 그대로
     const eng = engine && name !== '크롬' ? ` (엔진 크롬 ${engine})` : '';
     return `${name} ${v}${eng}${os ? ` / ${os}` : ''}`;
@@ -428,16 +438,46 @@ function readAlive() {
     try { return JSON.parse(sessionStorage.getItem(ALIVE) || 'null'); } catch { return null; }
 }
 
+function readAliveLS() {
+    try { return JSON.parse(localStorage.getItem(ALIVE_LS) || 'null'); } catch { return null; }
+}
+
+// 부하 지표: 죽은 뒤에는 못 재니까 살아 있을 때 미리 저장해 둠 (원인 분석용)
+function loadSnapshot() {
+    const out = {};
+    try {
+        const m = performance.memory; // 크롬 계열만 제공
+        if (m) {
+            out.heap = Math.round(m.usedJSHeapSize / 1048576);
+            out.heapMax = Math.round(m.jsHeapSizeLimit / 1048576);
+        }
+    } catch { /* 무시 */ }
+    try { out.dom = document.getElementsByTagName('*').length; } catch { /* 무시 */ }
+    try { if (Array.isArray(stRef?.chat)) out.chat = stRef.chat.length; } catch { /* 무시 */ }
+    return out;
+}
+
 function beat(why) {
     try {
-        sessionStorage.setItem(ALIVE, JSON.stringify({
+        const s = getSettings();
+        const raw = JSON.stringify({
             t: Date.now(),
             why,
             vis: document.visibilityState,
             hiddenAt: lastHiddenAt,
             freezeAt: lastFreezeAt,
             unl: unloading,
-        }));
+            born: PAGE_START,
+            gen: generating,
+            genLen: Math.max(streamLen, streamText.length),
+            fc: freezeCount,
+            fmax: freezeMaxMs,
+            cfg: `${s.guard ? 1 : 0}${s.protect ? 1 : 0}${s.enabled ? 1 : 0}`,
+            lock: !!lockAbort,
+            ...loadSnapshot(),
+        });
+        try { sessionStorage.setItem(ALIVE, raw); } catch { /* 무시 */ }
+        try { localStorage.setItem(ALIVE_LS, raw); } catch { /* 무시 */ }
     } catch { /* 무시 */ }
 }
 
@@ -451,13 +491,18 @@ function startHeartbeat() {
         beat(unloading);
     });
     window.addEventListener('pageshow', () => { unloading = ''; beat('pageshow'); });
-    document.addEventListener('freeze', () => { lastFreezeAt = Date.now(); beat('freeze'); });
+    document.addEventListener('freeze', () => { lastFreezeAt = Date.now(); freezeCount++; beat('freeze'); });
     document.addEventListener('resume', () => {
-        // 방지가 켜져 있고 오래(5분 이상) 동결됐다가 새로고침 없이 돌아온 경우만 남기고, 동결 기록은 최신 1개만 유지
-        if (getSettings().guard && lastFreezeAt && Date.now() - lastFreezeAt >= FREEZE_LOG_MIN_MS) {
+        const frozenMs = lastFreezeAt ? Date.now() - lastFreezeAt : 0;
+        if (frozenMs > freezeMaxMs) freezeMaxMs = frozenMs;
+        // 오래(5분 이상) 동결됐다가 새로고침 없이 돌아온 경우만 남기고, 동결 기록은 최신 1개만 유지
+        if (getSettings().guard && lastFreezeAt && frozenMs >= FREEZE_LOG_MIN_MS) {
             const s = getSettings();
             s.log = s.log.filter((item) => !isFreezeLog(item));
-            addLog('info', '동결 후 복귀', `동결 시간: 약 ${fmtDur(Date.now() - lastFreezeAt)}`);
+            addLog('info', '동결 후 복귀', [
+                section('결과', [`동결 시간: 약 ${fmtDur(frozenMs)} (새로고침 없이 복귀)`]),
+                section('이 페이지 누적', [`동결 ${freezeCount}회 / 최장 ${fmtDur(freezeMaxMs)}`, `페이지 생존 시간: ${fmtDur(Date.now() - PAGE_START)}`]),
+            ].join('\n\n'));
         }
         lastFreezeAt = 0;
         beat('resume');
@@ -465,10 +510,87 @@ function startHeartbeat() {
     beat('start');
 }
 
+/* ---------------- 새로고침 원인 기록 (칸 나눈 상세 기록) ---------------- */
+
+const yesNo = (v) => (v ? '예' : '아니오');
+const onOff = (v) => (v ? '켜짐' : '꺼짐');
+
+function section(title, lines) {
+    return `■ ${title}\n${lines.filter(Boolean).map((l) => ` ${l}`).join('\n')}`;
+}
+
+function cfgText(c) {
+    if (typeof c !== 'string' || c.length !== 3) return '기록 없음 (이전 버전)';
+    return `방지 ${onOff(c[0] === '1')} / 복구 ${onOff(c[1] === '1')} / 새로고침 기능 ${onOff(c[2] === '1')}`;
+}
+
+// 이전 페이지 마지막 신호 5분 전~직후에 있었던 이 확장의 오류
+function recentErrors(prevT) {
+    if (!prevT) return [];
+    return getSettings().log
+        .filter((x) => x.type === 'error' && x.t >= prevT - 5 * 60 * 1000 && x.t <= prevT + 2000)
+        .slice(0, 3)
+        .map((x) => `${fmtTime(x.t).slice(11)} ${clip(String(x.text), 40)}`);
+}
+
+function prevLines(prev, now) {
+    if (!prev) return ['이전 페이지 신호 없음 (이 탭에서 처음 열렸거나 저장소가 비었어요)'];
+    const lines = [
+        `마지막 신호: ${fmtDur(now - prev.t)} 전 (${prev.why}, 화면 ${prev.vis === 'hidden' ? '숨김' : '보임'})`,
+    ];
+    if (prev.born) lines.push(`페이지 생존 시간: ${fmtDur(prev.t - prev.born)} (마지막 신호 기준)`);
+    if (prev.vis === 'hidden' && prev.hiddenAt) lines.push(`화면이 숨겨진 뒤 경과: ${fmtDur(now - prev.hiddenAt)}`);
+    if (prev.freezeAt) lines.push(`마지막 동결(freeze): ${fmtDur(now - prev.freezeAt)} 전`);
+    if (typeof prev.fc === 'number') lines.push(`동결 횟수 / 최장: ${prev.fc}회 / ${prev.fmax ? fmtDur(prev.fmax) : '없음'}`);
+    lines.push(`닫히는 신호(pagehide): ${prev.unl ? `있음 (${prev.unl})` : '없음'}`);
+    if (typeof prev.gen === 'boolean') lines.push(`답변 생성 중이었나: ${prev.gen ? `예 (약 ${prev.genLen || 0}자 진행)` : '아니오'}`);
+    const load = [];
+    if (prev.heap != null) load.push(`JS 힙 ${prev.heap}MB / 한도 ${prev.heapMax}MB`);
+    if (prev.dom != null) load.push(`화면 요소 ${prev.dom}개`);
+    if (prev.chat != null) load.push(`채팅 ${prev.chat}개`);
+    lines.push(`부하: ${load.length ? load.join(' / ') : '측정값 없음'}`);
+    const errs = recentErrors(prev.t);
+    lines.push(`직전 5분 오류: ${errs.length ? errs.join(' | ') : '없음'}`);
+    return lines;
+}
+
+function envLines(type, discarded, hadSession, prev) {
+    const s = getSettings();
+    const standalone = window.matchMedia?.('(display-mode: standalone)')?.matches || navigator.standalone === true;
+    const cur = `방지 ${onOff(s.guard)} / 복구 ${onOff(s.protect)} / 새로고침 기능 ${onOff(s.enabled)}`;
+    const lines = [
+        `브라우저: ${browserInfo()}`,
+        `실행 방식: ${standalone ? '설치앱(PWA)' : '브라우저 탭'} / 기기 메모리 ${navigator.deviceMemory ? `약 ${navigator.deviceMemory}GB` : '확인 불가'} / 코어 ${navigator.hardwareConcurrency || '?'}개`,
+        `이번 로드: ${type} / 폐기 ${yesNo(discarded)} / 세션 저장소 ${hadSession ? '있음' : '비어 있음'}`,
+        `이전 설정: ${cfgText(prev?.cfg)}${prev && prev.cfg && prev.cfg !== `${s.guard ? 1 : 0}${s.protect ? 1 : 0}${s.enabled ? 1 : 0}` ? ' (현재와 다름)' : ''}`,
+        `현재 설정: ${cur}`,
+    ];
+    if (prev && typeof prev.lock === 'boolean') lines.push(`이전 Web Lock: ${prev.lock ? '쥐고 있었음' : '없었음'}`);
+    lines.push(`확장 ${VERSION}`);
+    return lines;
+}
+
+function buildReport({ kind, facts, guess, prev, now, type, discarded, hadSession }) {
+    const s = getSettings();
+    return [
+        section('결과', [
+            `분류: ${kind}`,
+            `입력·출력 복구: ${s.protect ? '켜짐 (결과는 별도 기록: 입력창 복구 / 출력 복구)' : '꺼짐'}`,
+        ]),
+        section('진단', [
+            `확인된 사실: ${facts.join(' / ')}`,
+            `추정 (확정 아님): ${guess}`,
+        ]),
+        section('직전 상태', prevLines(prev, now)),
+        section('설정·환경', envLines(type, discarded, hadSession, prev)),
+    ].join('\n\n');
+}
+
 // 페이지가 열린 이유를 확인해서 기록 (startHeartbeat 보다 먼저 불러야 함)
-// 빨강(실패) = 사용자가 안 했는데 탭이 종료·폐기된 경우 / 노랑 = 새로고침 (직접 한 것 포함)
+// 빨강(실패) = 사용자가 안 했는데 탭이 종료·폐기된 경우 / 노랑 = 새로고침·앱 재실행 (직접 한 것 포함)
 function checkLoadReason() {
-    const prev = readAlive();
+    const prevSession = readAlive();
+    const prevLS = readAliveLS();
     const now = Date.now();
     let manualAt = 0;
     let userAt = 0;
@@ -481,6 +603,15 @@ function checkLoadReason() {
         sessionStorage.removeItem(USER_FLAG);
         sessionStorage.removeItem(CODE_FLAG);
     } catch { /* 무시 */ }
+
+    const nav = performance.getEntriesByType?.('navigation')?.[0];
+    const type = nav?.type || '?';
+    const discarded = !!document.wasDiscarded;
+    const hadSession = !!prevSession;
+    const abrupt = hadSession && !prevSession.unl; // 이전 페이지가 '닫히는 과정' 없이 사라짐
+    const coldKill = !hadSession;                  // PWA 완전 종료 후 재실행 등으로 sessionStorage 비어 있음
+    prevBeat = prevSession || prevLS;
+    if (discarded || abrupt || coldKill) forcedReload = true;
 
     // 15초 안에 한 것만 '직접'으로 인정
     if (manualAt && now - manualAt < 15000) {
@@ -495,37 +626,59 @@ function checkLoadReason() {
         addLog('info', '코드 새로고침', '실리태번 또는 다른 확장이 실행한 새로고침');
         return;
     }
-    const nav = performance.getEntriesByType?.('navigation')?.[0];
-    const type = nav?.type || '?';
-    const discarded = !!document.wasDiscarded;
-    const abrupt = !!prev && !prev.unl; // 이전 페이지가 '닫히는 과정' 없이 사라짐
-    const coldKill = !prev;             // PWA 완전 종료 후 재실행 등으로 sessionStorage 비어 있음
-    if (discarded || abrupt || coldKill) forcedReload = true;
 
-    if (!getSettings().guard) return;
-    if (!discarded && type !== 'reload' && !abrupt) return;
-
-    const lines = [`불러온 방식: ${type} / 탭 폐기됨: ${discarded ? '예' : '아니오'}`];
-    if (prev) {
-        lines.push(`이전 페이지 마지막 신호: ${fmtDur(now - prev.t)} 전 (${prev.why}, 화면 ${prev.vis === 'hidden' ? '숨김' : '보임'}${prev.unl ? ', 닫히는 중' : ''})`);
-        if (prev.vis === 'hidden' && prev.hiddenAt) lines.push(`화면이 숨겨진 뒤 경과: ${fmtDur(now - prev.hiddenAt)}`);
-        if (prev.freezeAt) lines.push(`동결(freeze) 기록: ${fmtDur(now - prev.freezeAt)} 전`);
-    } else {
-        lines.push('이전 페이지 신호 없음 (이 탭에서 처음 열렸거나 저장소가 비었어요)');
-    }
+    const base = { now, type, discarded, hadSession };
 
     // 사용자가 한 게 아닌데 페이지가 사라진 경우만 '실패'
     if (discarded || abrupt) {
+        const prev = prevSession;
+        let kind;
         let guess;
-        if (discarded) guess = '브라우저가 메모리 정리를 위해 탭을 폐기했다가 다시 불러왔어요';
-        else if (prev.vis === 'hidden') guess = '백그라운드에 있는 동안 브라우저나 폰이 탭을 강제로 종료한 것 같아요';
-        else guess = '페이지가 갑자기 종료됐어요 (충돌·메모리 부족 등)';
-        addLog('fail', '백그라운드 탭 종료', `원인 추정: ${guess}\n${lines.join('\n')}`);
+        if (discarded) {
+            kind = '탭 폐기 (브라우저가 정리)';
+            guess = '브라우저가 메모리 정리를 위해 탭을 폐기했다가 다시 불러왔어요';
+        } else if (prev.vis === 'hidden') {
+            kind = '백그라운드 중 강제 종료';
+            guess = '백그라운드에 있는 동안 브라우저나 폰이 탭을 강제로 종료한 것 같아요';
+        } else {
+            kind = '화면 보이는 중 갑작스런 종료';
+            guess = '페이지가 갑자기 종료됐어요 (충돌·메모리 부족 등)';
+        }
+        const facts = [
+            `폐기 플래그 ${yesNo(discarded)}`,
+            `닫히는 신호 ${prev?.unl ? '있음' : '없음'}`,
+            prev ? `마지막 화면 ${prev.vis === 'hidden' ? '숨김' : '보임'}` : '이전 신호 없음',
+        ];
+        addLog('fail', '백그라운드 탭 종료', buildReport({ ...base, kind, facts, guess, prev }));
         return;
     }
 
     // 정상적으로 닫히고 다시 열렸다면 직접 한 새로고침일 수 있어서 실패로 치지 않음
-    addLog('warn', '원인 미확인 새로고침', `원인 추정: 직접 실행 여부 확인 불가\n${lines.join('\n')}`);
+    if (type === 'reload') {
+        addLog('warn', '원인 미확인 새로고침', buildReport({
+            ...base,
+            kind: '새로고침 (직접 한 것인지 구분 불가)',
+            facts: ['로드 방식 reload', `닫히는 신호 ${prevSession?.unl ? '있음' : '없음'}`],
+            guess: '직접 실행 여부 확인 불가',
+            prev: prevSession,
+        }));
+        return;
+    }
+
+    // 저장소가 비어 있고 새로고침도 아닌 경우: 앱 공용 기록으로 '지난번에 정상 종료했는지'만 확인
+    // (직접 앱을 닫은 것과 시스템이 죽인 것은 구분 못 해서 노랑으로만 남김)
+    if (coldKill && prevLS && !prevLS.unl && now - prevLS.t < 6 * 60 * 60 * 1000) {
+        hasOtherTabLock().then((other) => {
+            if (other) return; // 다른 탭이 살아 있으면 그냥 새 탭을 연 것
+            addLog('warn', '앱 재실행 (이전 종료 원인 불명)', buildReport({
+                ...base,
+                kind: '앱(PWA) 재실행 — 이전 페이지가 닫히는 신호 없이 사라짐',
+                facts: ['세션 저장소 비어 있음', '앱 공용 기록으로 확인', `닫히는 신호 없음`],
+                guess: '시스템이 앱을 종료했거나 사용자가 최근 앱에서 닫았을 수 있어요 (둘은 구분 불가)',
+                prev: prevLS,
+            }));
+        });
+    }
 }
 
 /* ---------------- UI ---------------- */
@@ -664,7 +817,8 @@ async function readTempSafe(key) {
             if (parsed?.t && Date.now() - parsed.t <= PROTECT_TTL_MS) return parsed;
         }
     } catch { /* 무시 */ }
-    if (await hasOtherTabLock()) return null;
+    tempBlocked = false;
+    if (await hasOtherTabLock()) { tempBlocked = true; return null; }
     try {
         const raw = localStorage.getItem(key);
         if (raw) {
@@ -715,6 +869,7 @@ function saveStreamSnapshot(st, force = false) {
     const chatText = (streamStartLen >= 0 && chatArr.length > streamStartLen && last && !last.is_user && last.mes) ? last.mes : '';
     const text = chatText || streamText;
     if (!text) return;
+    streamLen = text.length;
     writeTemp(STREAM_KEY, {
         t: now,
         chatId: st?.getCurrentChatId?.() || '',
@@ -727,27 +882,42 @@ function clearStreamSnapshot() {
     generating = false;
     streamText = '';
     streamStartLen = -1;
+    streamLen = 0;
     removeTemp(STREAM_KEY);
 }
 
 async function restoreStreamIfNeeded(st) {
     if (!getSettings().protect) return;
     if (!forcedReload) { removeTemp(STREAM_KEY); return; }
+    const wasGenerating = !!prevBeat?.gen;
     const saved = await readTempSafe(STREAM_KEY);
     removeTemp(STREAM_KEY);
-    if (!saved?.text) return;
+    const fail = (reason) => addLog('info', '출력 복구 안 됨', [
+        section('결과', ['복구하지 못했어요', `사유: ${reason}`]),
+        section('참고', [
+            `이전 페이지는 답변 생성 중이었나: ${prevBeat ? yesNo(wasGenerating) : '알 수 없음'}`,
+            saved?.text ? `임시저장 글자 수: ${saved.text.length}자` : '임시저장: 없음',
+            `현재 채팅 ${Array.isArray(st?.chat) ? st.chat.length : '?'}개`,
+        ]),
+    ].join('\n\n'));
+
+    if (!saved?.text) {
+        if (tempBlocked) fail('다른 탭이 열려 있어서 공용 임시저장을 쓰지 않았어요');
+        else if (wasGenerating) fail('임시저장이 없거나 10분이 지났어요');
+        return; // 생성 중이 아니었으면 복구할 게 없는 게 정상이라 기록하지 않음
+    }
 
     // 채팅이 아직 불러와지는 중일 수 있어 짧게 대기
     for (let i = 0; i < 20; i++) {
         if (Array.isArray(st?.chat) && st.chat.length > 0) break;
         await new Promise((r) => setTimeout(r, 250));
     }
-    if (!Array.isArray(st?.chat) || !st.chat.length) return;
+    if (!Array.isArray(st?.chat) || !st.chat.length) { fail('채팅이 5초 안에 불러와지지 않았어요'); return; }
     const curId = st?.getCurrentChatId?.() || '';
-    if (saved.chatId && curId && saved.chatId !== curId) return;
+    if (saved.chatId && curId && saved.chatId !== curId) { fail('저장했을 때와 다른 채팅이 열려 있어요'); return; }
 
     const last = st.chat.at(-1);
-    if (!last || !last.is_user) return; // 이미 AI 답변이 저장돼 있으면 건드리지 않음
+    if (!last || !last.is_user) { fail('마지막 메시지가 내 글이 아니에요 (이미 AI 답변이 있거나, 스와이프·이어쓰기 중이었을 수 있어요)'); return; }
 
     const msg = {
         name: st.name2 || 'AI',
@@ -784,6 +954,7 @@ async function initProtect() {
 
     try {
         const st = await import('../../../../script.js');
+        stRef = st;
         const { eventSource, event_types } = st;
         if (eventSource && event_types) {
             eventSource.on(event_types.GENERATION_STARTED, (type, _params, dryRun) => {
