@@ -1,6 +1,6 @@
 /**
  * 새로고침 (refresh_button)
- * 코드 버전: v1.9.23
+ * 코드 버전: v1.9.25
  *
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것!
  *   - style.css 맨 위 버전, 아래 VERSION 도 같은 숫자로 같이 올리기
@@ -9,7 +9,7 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const VERSION = 'v1.9.23';
+const VERSION = 'v1.9.25';
 const MODULE = 'refresh_button';
 const SELF_PATH = (() => {
     try { return new URL('.', import.meta.url).pathname; } catch { return ''; }
@@ -37,11 +37,13 @@ let generating = false;
 let streamText = '';
 let streamStartLen = -1;
 let lastStreamSave = 0;
-const PROTECT_TTL_MS = 10 * 60 * 1000; // localStorage 폴백 유효 시간 (10분)
+const PROTECT_TTL_MS = 24 * 60 * 60 * 1000; // 임시저장 유효 시간 (24시간 고정) — 백그라운드에 오래 있다 돌아오는 경우를 고려
 const myLockName = `rf-keepalive-${Math.random().toString(36).slice(2)}`;
 let lockAbort = null;
 let lockErrNoted = false;
 let draftTimer = null;
+const NAV_SEEN = 'rf_nav_seen';  // 이전 페이지가 마지막으로 받은 새로고침성 이동 이벤트 (원인 추적용)
+const expiredAge = {};          // 읽다가 만료돼서 지운 임시저장의 나이(ms)
 const MY_SID = Math.random().toString(36).slice(2); // 이 페이지가 쓴 임시저장 표시 (다른 탭 것을 안 지우려고)
 let streamChatId = '';     // 이번 생성을 시작한 채팅 ID
 let restorePending = null; // 채팅이 늦게 불러와져서 보류 중인 출력 복구
@@ -403,6 +405,9 @@ function onNavigate(e) {
     if (manualReload) return;
     const isReload = e.navigationType === 'reload';
     const isSameUrl = !e.destination?.sameDocument && e.destination?.url === location.href;
+    if (isReload || isSameUrl) {
+        try { sessionStorage.setItem(NAV_SEEN, JSON.stringify({ t: Date.now(), type: e.navigationType, user: !!e.userInitiated })); } catch { /* 무시 */ }
+    }
     if (!isReload && !isSameUrl) return;
     if (e.userInitiated) {
         try { sessionStorage.setItem(USER_FLAG, String(Date.now())); } catch { /* 무시 */ }
@@ -489,6 +494,7 @@ function beat(why) {
             born: PAGE_START,
             gen: generating,
             genLen: Math.max(streamLen, streamText.length),
+            tok: Math.max(streamLen, streamText.length) > 0, // 받은 글자가 있었나 (스트리밍 꺼짐 구분용)
             fc: freezeCount,
             fmax: freezeMaxMs,
             cfg: `${s.guard ? 1 : 0}${s.protect ? 1 : 0}${s.enabled ? 1 : 0}`,
@@ -562,7 +568,10 @@ function prevLines(prev, now) {
     if (prev.freezeAt) lines.push(`마지막 동결(freeze): ${fmtDur(now - prev.freezeAt)} 전`);
     if (typeof prev.fc === 'number') lines.push(`동결 횟수 / 최장: ${prev.fc}회 / ${prev.fmax ? fmtDur(prev.fmax) : '없음'}`);
     lines.push(`닫히는 신호(pagehide): ${prev.unl ? `있음 (${prev.unl})` : '없음'}`);
-    if (typeof prev.gen === 'boolean') lines.push(`답변 생성 중이었나: ${prev.gen ? `예 (약 ${prev.genLen || 0}자 진행)` : '아니오'}`);
+    if (typeof prev.gen === 'boolean') {
+        const prog = prev.tok === false ? '예 (받은 글자 없음 — 스트리밍이 꺼져 있거나 첫 글자 전)' : `예 (약 ${prev.genLen || 0}자 진행)`;
+        lines.push(`답변 생성 중이었나: ${prev.gen ? prog : '아니오'}`);
+    }
     const load = [];
     if (prev.heap != null) load.push(`JS 힙 ${prev.heap}MB / 한도 ${prev.heapMax}MB`);
     if (prev.dom != null) load.push(`화면 요소 ${prev.dom}개`);
@@ -623,6 +632,12 @@ function checkLoadReason() {
         sessionStorage.removeItem(CODE_FLAG);
     } catch { /* 무시 */ }
 
+    let navSeen = null;
+    try {
+        navSeen = JSON.parse(sessionStorage.getItem(NAV_SEEN) || 'null');
+        sessionStorage.removeItem(NAV_SEEN);
+    } catch { /* 무시 */ }
+
     const nav = performance.getEntriesByType?.('navigation')?.[0];
     const type = nav?.type || '?';
     const discarded = !!document.wasDiscarded;
@@ -677,7 +692,13 @@ function checkLoadReason() {
         addLog('warn', '원인 미확인 새로고침', buildReport({
             ...base,
             kind: '새로고침 (직접 한 것인지 구분 불가)',
-            facts: ['로드 방식 reload', `닫히는 신호 ${prevSession?.unl ? '있음' : '없음'}`],
+            facts: [
+                '로드 방식 reload',
+                `닫히는 신호 ${prevSession?.unl ? '있음' : '없음'}`,
+                navSeen
+                    ? `이전 페이지가 받은 이동 이벤트: ${navSeen.type} / 사용자 조작 ${yesNo(navSeen.user)} / ${fmtDur(now - navSeen.t)} 전`
+                    : '이전 페이지가 받은 이동 이벤트 없음 (브라우저·시스템이 직접 새로고침했을 수 있어요)',
+            ],
             guess: '직접 실행 여부 확인 불가',
             prev: prevSession,
         }));
@@ -740,7 +761,7 @@ function buildSettingsHtml() {
                     ${segBlock('guard', '새로고침 방지',
                         '백그라운드 강제 새로고침을 줄여줘요.')}
                     ${segBlock('protect', '입력·출력 복구',
-                        '강제 새로고침 시 쓰던 입력창 글과<br>생성되던 답변을 끊긴 지점까지 복구해요.')}
+                        '강제 새로고침 시 쓰던 입력창 글과<br>생성되던 답변을 끊긴 지점까지 복구해요.<br>답변 복구는 스트리밍을 켠 경우에만 돼요.<br>임시저장은 24시간 동안만 보관해요.')}
                     <div class="rf-legend">
                         초록 = 방지 켜짐 · 빨강 = 방지 꺼짐<br>
                         노랑 = 방지 켜짐 · 새로고침 꺼짐
@@ -836,6 +857,7 @@ function readStore(store, key) {
         if (!raw) return null;
         const parsed = JSON.parse(raw);
         if (parsed?.t && Date.now() - parsed.t <= PROTECT_TTL_MS) return parsed;
+        if (parsed?.t) expiredAge[key] = Date.now() - parsed.t;
         store.removeItem(key);
     } catch {
         try { store.removeItem(key); } catch { /* 무시 */ }
@@ -845,6 +867,7 @@ function readStore(store, key) {
 
 // 이 탭 저장소를 먼저 보고, 없으면 (다른 탭이 안 열려 있을 때만) 앱 공용 저장소를 봄
 async function readTempSafe(key) {
+    delete expiredAge[key];
     const own = readStore(sessionStorage, key);
     if (own) return { data: own, blocked: false };
     if (await hasOtherTabLock()) return { data: null, blocked: true };
@@ -975,7 +998,13 @@ async function restoreStreamIfNeeded(st) {
 
     if (!saved?.text) {
         if (blocked) logStreamRestoreFail(st, null, '다른 탭이 열려 있어서 공용 임시저장을 쓰지 않았어요');
-        else if (prevBeat?.gen) logStreamRestoreFail(st, null, '임시저장이 없거나 10분이 지났어요');
+        else if (prevBeat?.gen) {
+            const age = expiredAge[STREAM_KEY];
+            let why = '임시저장이 없었어요';
+            if (age) why = `임시저장이 ${Math.round(age / 60000)}분 전 것이라 유효 기간(${PROTECT_TTL_MS / 3600000}시간)이 지났어요`;
+            else if (prevBeat.tok === false) why = '받은 글자가 없었어요 — 스트리밍이 꺼져 있으면 답변이 끝나기 전에는 저장할 내용이 없어서 복구할 수 없어요';
+            logStreamRestoreFail(st, null, why);
+        }
         return; // 생성 중이 아니었으면 복구할 게 없는 게 정상이라 기록하지 않음
     }
 
@@ -988,7 +1017,7 @@ async function restoreStreamIfNeeded(st) {
     if (r.transient) {
         // 일시적인 지연이라 저장분을 지우지 않고, 채팅이 불러와지면(CHAT_CHANGED) 다시 시도
         restorePending = { saved };
-        addLog('info', '출력 복구 보류', section('결과', ['채팅이 5초 안에 불러와지지 않아 복구를 미뤘어요', '채팅이 불러와지면 자동으로 다시 시도해요 (10분 안)']));
+        addLog('info', '출력 복구 보류', section('결과', ['채팅이 5초 안에 불러와지지 않아 복구를 미뤘어요', '채팅이 불러와지면 자동으로 다시 시도해요 (유효 기간 안)']));
         return;
     }
     removeTempShared(STREAM_KEY);
@@ -1057,6 +1086,8 @@ async function initProtect() {
         document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'hidden') saveStreamSnapshot(st, true);
         });
+        // 동결 직전 마지막 기회: 1초 간격 제한 때문에 못 저장한 끝부분까지 저장
+        document.addEventListener('freeze', () => { saveStreamSnapshot(st, true); flushDraft(); });
         restoreStreamIfNeeded(st);
     } catch { /* 무시 */ }
 }
