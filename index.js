@@ -1,6 +1,6 @@
 /**
  * 새로고침 (refresh_button)
- * 코드 버전: v1.9.22
+ * 코드 버전: v1.9.23
  *
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것!
  *   - style.css 맨 위 버전, 아래 VERSION 도 같은 숫자로 같이 올리기
@@ -9,7 +9,7 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const VERSION = 'v1.9.22';
+const VERSION = 'v1.9.23';
 const MODULE = 'refresh_button';
 const SELF_PATH = (() => {
     try { return new URL('.', import.meta.url).pathname; } catch { return ''; }
@@ -23,6 +23,7 @@ const DRAFT_KEY = 'rf_draft';        // 입력창 임시저장
 const STREAM_KEY = 'rf_stream';      // 출력 중이던 AI 답변 임시저장
 const ALIVE_LS = 'rf_page_alive_ls'; // 같은 기기·같은 앱의 마지막 상태(앱이 통째로 종료돼 탭 저장소가 비었을 때 확인용)
 const LOG_MAX = 20;
+const LOG_MIN_OTHER = 6;           // 기록이 가득 차도 최소한 이만큼은 새 일반 기록이 들어갈 자리를 남김
 const DETAIL_MAX = 2600;           // 기록 상세 최대 글자 수
 const PAGE_START = Date.now();     // 이 페이지가 열린 시각 (생존 시간 계산용)
 const FREEZE_LOG_MIN_MS = 5 * 60 * 1000; // 이 시간 이상 동결됐다가 무사히 돌아온 경우만 기록 (짧은 건 쌓이지 않게)
@@ -41,9 +42,11 @@ const myLockName = `rf-keepalive-${Math.random().toString(36).slice(2)}`;
 let lockAbort = null;
 let lockErrNoted = false;
 let draftTimer = null;
+const MY_SID = Math.random().toString(36).slice(2); // 이 페이지가 쓴 임시저장 표시 (다른 탭 것을 안 지우려고)
+let streamChatId = '';     // 이번 생성을 시작한 채팅 ID
+let restorePending = null; // 채팅이 늦게 불러와져서 보류 중인 출력 복구
 let stRef = null;          // SillyTavern script.js 모듈 (채팅 수 확인용)
 let streamLen = 0;         // 마지막으로 저장한 출력 글자 수
-let tempBlocked = false;   // 다른 탭이 열려 있어서 공용 임시저장을 안 쓴 경우
 let prevBeat = null;       // 이전 페이지의 마지막 신호 (복구 실패 사유 설명용)
 let freezeCount = 0;       // 이 페이지가 동결된 횟수
 let freezeMaxMs = 0;       // 가장 오래 동결됐다가 돌아온 시간
@@ -59,6 +62,20 @@ let unloading = '';          // '' | 'pagehide' | 'bfcache'
 function isFreezeLog(item) {
     const t = String(item?.text || '');
     return item?.type === 'info' && (t.startsWith('동결 후 복귀') || t.startsWith('동결됐다가 무사히 돌아왔어요'));
+}
+
+// 기록이 넘칠 때: 오래된 일반 기록부터 지우고, 진단에 중요한 '실패(fail)'는 가능하면 남김
+function trimLog(arr) {
+    while (arr.length > LOG_MAX) {
+        const others = arr.filter((x) => x.type !== 'fail').length;
+        let idx = arr.length - 1;
+        if (others > LOG_MIN_OTHER) {
+            for (let i = arr.length - 1; i >= 0; i--) {
+                if (arr[i].type !== 'fail') { idx = i; break; }
+            }
+        }
+        arr.splice(idx, 1);
+    }
 }
 
 function getSettings() {
@@ -77,7 +94,7 @@ function getSettings() {
         }
         return true;
     });
-    if (s.log.length > LOG_MAX) s.log.length = LOG_MAX;
+    trimLog(s.log);
     return s;
 }
 
@@ -113,7 +130,7 @@ function addLog(type, text, detail = '') {
         top.t = now;
     } else {
         s.log.unshift({ t: now, type, text, detail: d, n: 1 });
-        if (s.log.length > LOG_MAX) s.log.length = LOG_MAX;
+        trimLog(s.log);
     }
     saveSettingsDebounced();
     renderLog();
@@ -404,7 +421,9 @@ function acquireLock() {
         .request(myLockName, { signal: ac.signal }, () =>
             new Promise((resolve) => ac.signal.addEventListener('abort', resolve, { once: true })))
         .catch((err) => {
-            if (err?.name === 'AbortError' || lockErrNoted) return;
+            if (err?.name === 'AbortError') return;
+            if (lockAbort === ac) lockAbort = null; // 실패했는데 쥐고 있다고 기록되지 않게
+            if (lockErrNoted) return;
             lockErrNoted = true;
             logErr('Web Lock 실패', err);
         });
@@ -785,8 +804,9 @@ function refreshUI() {
 
     $('#rf_wand_container').toggle(s.enabled);
     if (!s.protect) {
-        clearDraft();
-        clearStreamSnapshot();
+        clearTimeout(draftTimer);
+        removeTempShared(DRAFT_KEY);
+        removeTempShared(STREAM_KEY);
     }
     updateTabs();
     applyGuard();
@@ -796,7 +816,7 @@ function refreshUI() {
 /* ---------------- 입력·출력 보호 ---------------- */
 
 function writeTemp(key, payload) {
-    const raw = JSON.stringify(payload);
+    const raw = JSON.stringify({ ...payload, sid: MY_SID });
     try { sessionStorage.setItem(key, raw); } catch { /* 무시 */ }
     try { localStorage.setItem(key, raw); } catch { /* 무시 */ }
 }
@@ -809,34 +829,47 @@ async function hasOtherTabLock() {
     } catch { return false; }
 }
 
-async function readTempSafe(key) {
+// 저장소 하나에서 읽기. 만료됐거나 깨진 건 남겨 두지 않고 지움
+function readStore(store, key) {
     try {
-        const raw = sessionStorage.getItem(key);
-        if (raw) {
-            const parsed = JSON.parse(raw);
-            if (parsed?.t && Date.now() - parsed.t <= PROTECT_TTL_MS) return parsed;
-        }
-    } catch { /* 무시 */ }
-    tempBlocked = false;
-    if (await hasOtherTabLock()) { tempBlocked = true; return null; }
-    try {
-        const raw = localStorage.getItem(key);
-        if (raw) {
-            const parsed = JSON.parse(raw);
-            if (parsed?.t && Date.now() - parsed.t <= PROTECT_TTL_MS) return parsed;
-        }
-    } catch { /* 무시 */ }
+        const raw = store.getItem(key);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed?.t && Date.now() - parsed.t <= PROTECT_TTL_MS) return parsed;
+        store.removeItem(key);
+    } catch {
+        try { store.removeItem(key); } catch { /* 무시 */ }
+    }
     return null;
 }
 
-function removeTemp(key) {
+// 이 탭 저장소를 먼저 보고, 없으면 (다른 탭이 안 열려 있을 때만) 앱 공용 저장소를 봄
+async function readTempSafe(key) {
+    const own = readStore(sessionStorage, key);
+    if (own) return { data: own, blocked: false };
+    if (await hasOtherTabLock()) return { data: null, blocked: true };
+    return { data: readStore(localStorage, key), blocked: false };
+}
+
+// 내가 쓴 것만 공용 저장소에서 지움 (다른 탭의 백업은 건드리지 않음)
+function removeTempOwned(key) {
     try { sessionStorage.removeItem(key); } catch { /* 무시 */ }
+    try {
+        const raw = localStorage.getItem(key);
+        if (raw && JSON.parse(raw)?.sid === MY_SID) localStorage.removeItem(key);
+    } catch { /* 무시 */ }
+}
+
+// 다른 탭이 없을 때만 공용 저장소까지 지움 (이전 페이지가 남긴 찌꺼기 정리용)
+async function removeTempShared(key) {
+    try { sessionStorage.removeItem(key); } catch { /* 무시 */ }
+    if (await hasOtherTabLock()) return;
     try { localStorage.removeItem(key); } catch { /* 무시 */ }
 }
 
 function clearDraft() {
     clearTimeout(draftTimer);
-    removeTemp(DRAFT_KEY);
+    removeTempOwned(DRAFT_KEY);
 }
 
 function syncDraft() {
@@ -849,10 +882,10 @@ function syncDraft() {
 
 async function restoreDraft() {
     if (!getSettings().protect) return;
-    if (!forcedReload) { clearDraft(); return; }
+    if (!forcedReload) { clearTimeout(draftTimer); removeTempShared(DRAFT_KEY); return; }
     const ta = document.getElementById('send_textarea');
     if (!ta || ta.value) return;
-    const saved = await readTempSafe(DRAFT_KEY);
+    const { data: saved } = await readTempSafe(DRAFT_KEY);
     if (!saved?.text || ta.value) return;
     ta.value = saved.text;
     ta.dispatchEvent(new Event('input', { bubbles: true }));
@@ -860,10 +893,14 @@ async function restoreDraft() {
 }
 
 function saveStreamSnapshot(st, force = false) {
-    if (!getSettings().protect || !generating) return;
+    if (!generating) return;
+    if (!getSettings().protect) return;
     const now = Date.now();
     if (!force && now - lastStreamSave < 1000) return;
     lastStreamSave = now;
+    const cid = st?.getCurrentChatId?.() || '';
+    // 생성 도중 다른 채팅으로 바뀌었으면 더 저장하지 않음 (다른 채팅 내용이 섞이지 않게)
+    if (streamChatId && cid && cid !== streamChatId) { clearStreamSnapshot(); return; }
     const chatArr = Array.isArray(st?.chat) ? st.chat : [];
     const last = chatArr.at(-1);
     const chatText = (streamStartLen >= 0 && chatArr.length > streamStartLen && last && !last.is_user && last.mes) ? last.mes : '';
@@ -872,7 +909,7 @@ function saveStreamSnapshot(st, force = false) {
     streamLen = text.length;
     writeTemp(STREAM_KEY, {
         t: now,
-        chatId: st?.getCurrentChatId?.() || '',
+        chatId: streamChatId || cid,
         len: chatArr.length,
         text,
     });
@@ -883,42 +920,17 @@ function clearStreamSnapshot() {
     streamText = '';
     streamStartLen = -1;
     streamLen = 0;
-    removeTemp(STREAM_KEY);
+    streamChatId = '';
+    if (!restorePending) removeTempOwned(STREAM_KEY); // 복구 보류 중에는 이전 페이지가 남긴 저장분을 지우지 않음
 }
 
-async function restoreStreamIfNeeded(st) {
-    if (!getSettings().protect) return;
-    if (!forcedReload) { removeTemp(STREAM_KEY); return; }
-    const wasGenerating = !!prevBeat?.gen;
-    const saved = await readTempSafe(STREAM_KEY);
-    removeTemp(STREAM_KEY);
-    const fail = (reason) => addLog('info', '출력 복구 안 됨', [
-        section('결과', ['복구하지 못했어요', `사유: ${reason}`]),
-        section('참고', [
-            `이전 페이지는 답변 생성 중이었나: ${prevBeat ? yesNo(wasGenerating) : '알 수 없음'}`,
-            saved?.text ? `임시저장 글자 수: ${saved.text.length}자` : '임시저장: 없음',
-            `현재 채팅 ${Array.isArray(st?.chat) ? st.chat.length : '?'}개`,
-        ]),
-    ].join('\n\n'));
-
-    if (!saved?.text) {
-        if (tempBlocked) fail('다른 탭이 열려 있어서 공용 임시저장을 쓰지 않았어요');
-        else if (wasGenerating) fail('임시저장이 없거나 10분이 지났어요');
-        return; // 생성 중이 아니었으면 복구할 게 없는 게 정상이라 기록하지 않음
-    }
-
-    // 채팅이 아직 불러와지는 중일 수 있어 짧게 대기
-    for (let i = 0; i < 20; i++) {
-        if (Array.isArray(st?.chat) && st.chat.length > 0) break;
-        await new Promise((r) => setTimeout(r, 250));
-    }
-    if (!Array.isArray(st?.chat) || !st.chat.length) { fail('채팅이 5초 안에 불러와지지 않았어요'); return; }
+// 복구를 시도. 채팅이 아직 안 불러와졌으면 transient(나중에 다시), 그 외 실패는 영구 실패
+function applyStreamRestore(st, saved) {
+    if (!Array.isArray(st?.chat) || !st.chat.length) return { ok: false, transient: true, reason: '채팅이 아직 불러와지지 않았어요' };
     const curId = st?.getCurrentChatId?.() || '';
-    if (saved.chatId && curId && saved.chatId !== curId) { fail('저장했을 때와 다른 채팅이 열려 있어요'); return; }
-
+    if (saved.chatId && curId && saved.chatId !== curId) return { ok: false, reason: '저장했을 때와 다른 채팅이 열려 있어요' };
     const last = st.chat.at(-1);
-    if (!last || !last.is_user) { fail('마지막 메시지가 내 글이 아니에요 (이미 AI 답변이 있거나, 스와이프·이어쓰기 중이었을 수 있어요)'); return; }
-
+    if (!last || !last.is_user) return { ok: false, reason: '마지막 메시지가 내 글이 아니에요 (이미 AI 답변이 있거나, 스와이프·이어쓰기 중이었을 수 있어요)' };
     const msg = {
         name: st.name2 || 'AI',
         is_user: false,
@@ -929,7 +941,59 @@ async function restoreStreamIfNeeded(st) {
     st.chat.push(msg);
     if (typeof st.addOneMessage === 'function') st.addOneMessage(msg);
     if (typeof st.saveChatConditional === 'function') st.saveChatConditional();
-    addLog('info', '출력 복구', `출력 중이던 AI 답변을 되살렸어요 (${saved.text.length}자)`);
+    return { ok: true };
+}
+
+function logStreamRestoreFail(st, saved, reason) {
+    addLog('info', '출력 복구 안 됨', [
+        section('결과', ['복구하지 못했어요', `사유: ${reason}`]),
+        section('참고', [
+            `이전 페이지는 답변 생성 중이었나: ${prevBeat ? yesNo(!!prevBeat.gen) : '알 수 없음'}`,
+            saved?.text ? `임시저장 글자 수: ${saved.text.length}자` : '임시저장: 없음',
+            `현재 채팅 ${Array.isArray(st?.chat) ? st.chat.length : '?'}개`,
+        ]),
+    ].join('\n\n'));
+}
+
+// 보류 중이던 복구를 다시 시도 (채팅이 불러와졌다는 신호가 올 때)
+function retryPendingRestore(st) {
+    if (!restorePending) return;
+    const { saved } = restorePending;
+    if (Date.now() - saved.t > PROTECT_TTL_MS) { restorePending = null; removeTempShared(STREAM_KEY); return; }
+    const r = applyStreamRestore(st, saved);
+    if (r.transient) return; // 아직이면 다음 신호를 기다림
+    restorePending = null;
+    removeTempShared(STREAM_KEY);
+    if (r.ok) addLog('info', '출력 복구', `출력 중이던 AI 답변을 되살렸어요 (${saved.text.length}자, 채팅이 늦게 불러와져 나중에 복구)`);
+    else logStreamRestoreFail(st, saved, r.reason);
+}
+
+async function restoreStreamIfNeeded(st) {
+    if (!getSettings().protect) return;
+    if (!forcedReload) { removeTempShared(STREAM_KEY); return; }
+    const { data: saved, blocked } = await readTempSafe(STREAM_KEY);
+
+    if (!saved?.text) {
+        if (blocked) logStreamRestoreFail(st, null, '다른 탭이 열려 있어서 공용 임시저장을 쓰지 않았어요');
+        else if (prevBeat?.gen) logStreamRestoreFail(st, null, '임시저장이 없거나 10분이 지났어요');
+        return; // 생성 중이 아니었으면 복구할 게 없는 게 정상이라 기록하지 않음
+    }
+
+    // 채팅이 아직 불러와지는 중일 수 있어 짧게 대기
+    for (let i = 0; i < 20; i++) {
+        if (Array.isArray(st?.chat) && st.chat.length > 0) break;
+        await new Promise((r) => setTimeout(r, 250));
+    }
+    const r = applyStreamRestore(st, saved);
+    if (r.transient) {
+        // 일시적인 지연이라 저장분을 지우지 않고, 채팅이 불러와지면(CHAT_CHANGED) 다시 시도
+        restorePending = { saved };
+        addLog('info', '출력 복구 보류', section('결과', ['채팅이 5초 안에 불러와지지 않아 복구를 미뤘어요', '채팅이 불러와지면 자동으로 다시 시도해요 (10분 안)']));
+        return;
+    }
+    removeTempShared(STREAM_KEY);
+    if (r.ok) addLog('info', '출력 복구', `출력 중이던 AI 답변을 되살렸어요 (${saved.text.length}자)`);
+    else logStreamRestoreFail(st, saved, r.reason);
 }
 
 async function initProtect() {
@@ -962,6 +1026,7 @@ async function initProtect() {
                 generating = true;
                 streamText = '';
                 streamStartLen = Array.isArray(st?.chat) ? st.chat.length : -1;
+                streamChatId = st?.getCurrentChatId?.() || '';
             });
             if (event_types.STREAM_TOKEN_RECEIVED) {
                 eventSource.on(event_types.STREAM_TOKEN_RECEIVED, (text) => {
@@ -974,6 +1039,20 @@ async function initProtect() {
             eventSource.on(event_types.GENERATION_ENDED, clearStreamSnapshot);
             if (event_types.GENERATION_STOPPED) eventSource.on(event_types.GENERATION_STOPPED, clearStreamSnapshot);
             if (event_types.MESSAGE_RECEIVED) eventSource.on(event_types.MESSAGE_RECEIVED, clearStreamSnapshot);
+            // 채팅이 바뀌면: 보류 중인 복구는 다시 시도, 생성 중이던 추적은 중단
+            if (event_types.CHAT_CHANGED) {
+                eventSource.on(event_types.CHAT_CHANGED, () => {
+                    if (restorePending) retryPendingRestore(st);
+                    else if (generating) clearStreamSnapshot();
+                });
+            }
+            // 생성 중이던 답변 조각을 사용자가 지웠으면 더 이상 복구 대상이 아님
+            if (event_types.MESSAGE_DELETED) {
+                eventSource.on(event_types.MESSAGE_DELETED, () => {
+                    // 지운 뒤 마지막이 내 글이면 답변 조각이 사라진 것 (오래된 메시지를 지운 경우는 계속 추적)
+                    if (generating && Array.isArray(st?.chat) && st.chat.at(-1)?.is_user) clearStreamSnapshot();
+                });
+            }
         }
         document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'hidden') saveStreamSnapshot(st, true);

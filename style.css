@@ -1,4 +1,4 @@
-/* 새로고침 (refresh_button) — CSS 버전: v1.9.22
+/* 새로고침 (refresh_button) — CSS 버전: v1.9.23
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것! (index.js 의 버전과 같은 숫자로)
  *
  * 주의: .inline-drawer-content 의 display는 건드리지 않는다. (접기/펼치기는 SillyTavern이 제어)
@@ -199,7 +199,7 @@
 }
 
 .rf-settings .rf-seg button {
-    min-height: 30px;
+    min-height: 36px;
     margin: 0;
     padding: 0 8px;
     border: 0;
@@ -320,7 +320,7 @@
 .rf-settings .rf-logbody .rf-copy-one { margin-bottom: 6px; }
 
 .rf-settings .rf-logbody pre {
-    max-height: 360px;
+    max-height: min(70vh, 520px);
     overflow: auto;
     margin: 0;
     padding: 6px;
