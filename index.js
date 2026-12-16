@@ -1,6 +1,6 @@
 /**
  * 새로고침 (refresh_button)
- * 코드 버전: v1.9.25
+ * 코드 버전: v1.9.26
  *
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것!
  *   - style.css 맨 위 버전, 아래 VERSION 도 같은 숫자로 같이 올리기
@@ -9,7 +9,7 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const VERSION = 'v1.9.25';
+const VERSION = 'v1.9.26';
 const MODULE = 'refresh_button';
 const SELF_PATH = (() => {
     try { return new URL('.', import.meta.url).pathname; } catch { return ''; }
@@ -22,8 +22,8 @@ const ALIVE = 'rf_page_alive';     // 페이지가 마지막으로 살아 있던
 const DRAFT_KEY = 'rf_draft';        // 입력창 임시저장
 const STREAM_KEY = 'rf_stream';      // 출력 중이던 AI 답변 임시저장
 const ALIVE_LS = 'rf_page_alive_ls'; // 같은 기기·같은 앱의 마지막 상태(앱이 통째로 종료돼 탭 저장소가 비었을 때 확인용)
-const LOG_MAX = 20;
-const LOG_MIN_OTHER = 6;           // 기록이 가득 차도 최소한 이만큼은 새 일반 기록이 들어갈 자리를 남김
+const LOG_MAX = 10;                // 기록은 최신 10개까지만 (경고·실패 기록이 밀려나지 않게 참고 기록을 줄임)
+const MAX_INFO = 1;                // 참고(info) 기록은 최신 1건만 보관
 const DETAIL_MAX = 2600;           // 기록 상세 최대 글자 수
 const PAGE_START = Date.now();     // 이 페이지가 열린 시각 (생존 시간 계산용)
 const FREEZE_LOG_MIN_MS = 5 * 60 * 1000; // 이 시간 이상 동결됐다가 무사히 돌아온 경우만 기록 (짧은 건 쌓이지 않게)
@@ -61,23 +61,13 @@ let unloading = '';          // '' | 'pagehide' | 'bfcache'
 
 /* ---------------- 설정 ---------------- */
 
-function isFreezeLog(item) {
-    const t = String(item?.text || '');
-    return item?.type === 'info' && (t.startsWith('동결 후 복귀') || t.startsWith('동결됐다가 무사히 돌아왔어요'));
-}
-
-// 기록이 넘칠 때: 오래된 일반 기록부터 지우고, 진단에 중요한 '실패(fail)'는 가능하면 남김
+// 기록 정리: 참고(info) 기록은 최신 MAX_INFO 건만, 전체는 최신 LOG_MAX 개까지만 남김
 function trimLog(arr) {
-    while (arr.length > LOG_MAX) {
-        const others = arr.filter((x) => x.type !== 'fail').length;
-        let idx = arr.length - 1;
-        if (others > LOG_MIN_OTHER) {
-            for (let i = arr.length - 1; i >= 0; i--) {
-                if (arr[i].type !== 'fail') { idx = i; break; }
-            }
-        }
-        arr.splice(idx, 1);
+    let info = 0;
+    for (let i = 0; i < arr.length; i++) {
+        if (arr[i]?.type === 'info' && ++info > MAX_INFO) arr.splice(i--, 1);
     }
+    if (arr.length > LOG_MAX) arr.length = LOG_MAX;
 }
 
 function getSettings() {
@@ -88,21 +78,16 @@ function getSettings() {
     }
     if ('keepAlive' in s) delete s.keepAlive; // 삭제된 기능의 옛 설정 정리
     if (!Array.isArray(s.log)) s.log = [];
-    let seenFreeze = false;
-    s.log = s.log.filter((item) => {
-        if (isFreezeLog(item)) {
-            if (seenFreeze) return false;
-            seenFreeze = true;
-        }
-        return true;
-    });
+    const beforeLen = s.log.length;
     trimLog(s.log);
+    // 참고 기록 정리나 10개 초과분 축소로 실제 길이가 줄었으면 바로 저장 (옛 저장분도 바로 정리)
+    if (s.log.length < beforeLen) saveSettingsDebounced();
     return s;
 }
 
 /* ---------------- 로그 ---------------- */
 // 새로고침이 안 막혔을 때, 또는 오류가 났을 때 원인을 확인하려고 남기는 기록이에요.
-// 'ok' 막음(초록) / 'fail' 실패(빨강) / 'warn' 새로고침·직접 한 것 포함(노랑) / 'error' 오류(빨강) / 'info' 참고
+// 'ok' 막음(초록) / 'fail' 실패(빨강) / 'warn' 새로고침·직접 한 것 포함(노랑) / 'error' 오류(빨강) / 'info' 참고(최신 1건만)
 
 const pad = (n) => String(n).padStart(2, '0');
 const clip = (str, n) => (str.length > n ? `${str.slice(0, n)}…` : str);
@@ -216,17 +201,17 @@ function renderLog() {
 
         const body = document.createElement('div');
         body.className = 'rf-logbody';
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'rf-copy-one';
-        btn.dataset.i = String(i);
-        btn.textContent = '이 기록 복사';
-        body.append(btn);
         if (item.detail) {
             const pre = document.createElement('pre');
             pre.textContent = item.detail;
             body.append(pre);
         }
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rf-copy-one';
+        btn.dataset.i = String(i);
+        btn.textContent = '복사';
+        body.append(btn); // 본문(pre) 아래에 복사 버튼
 
         det.append(sum, body);
         list.appendChild(det);
@@ -520,10 +505,8 @@ function startHeartbeat() {
     document.addEventListener('resume', () => {
         const frozenMs = lastFreezeAt ? Date.now() - lastFreezeAt : 0;
         if (frozenMs > freezeMaxMs) freezeMaxMs = frozenMs;
-        // 오래(5분 이상) 동결됐다가 새로고침 없이 돌아온 경우만 남기고, 동결 기록은 최신 1개만 유지
+        // 오래(5분 이상) 동결됐다가 새로고침 없이 돌아온 경우만 남김 (참고 기록은 최신 1건만 유지)
         if (getSettings().guard && lastFreezeAt && frozenMs >= FREEZE_LOG_MIN_MS) {
-            const s = getSettings();
-            s.log = s.log.filter((item) => !isFreezeLog(item));
             addLog('info', '동결 후 복귀', [
                 section('결과', [`동결 시간: 약 ${fmtDur(frozenMs)} (새로고침 없이 복귀)`]),
                 section('이 페이지 누적', [`동결 ${freezeCount}회 / 최장 ${fmtDur(freezeMaxMs)}`, `페이지 생존 시간: ${fmtDur(Date.now() - PAGE_START)}`]),

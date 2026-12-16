@@ -1,4 +1,4 @@
-/* 새로고침 (refresh_button) — CSS 버전: v1.9.25
+/* 새로고침 (refresh_button) — CSS 버전: v1.9.26
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것! (index.js 의 버전과 같은 숫자로)
  *
  * 주의: .inline-drawer-content 의 display는 건드리지 않는다. (접기/펼치기는 SillyTavern이 제어)
@@ -258,15 +258,20 @@
 
 .rf-settings .rf-clear,
 .rf-settings .rf-copy-one {
-    min-height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 34px; /* 전체 복사·지우기 버튼 (고펜 .gpen-clear/.gpen-copy-all 과 같은 높이) */
     margin: 0;
-    padding: 0 12px;
+    padding: 0 14px;
     border: 1px solid var(--rf-line);
-    border-radius: 8px;
+    border-radius: 16px;
     background: transparent;
     color: var(--SmartThemeBodyColor);
     font: inherit;
     font-size: 0.82em;
+    line-height: 1;
+    white-space: nowrap;
     opacity: 0.75;
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
@@ -277,17 +282,19 @@
     padding: 6px 10px;
     border: 1px solid var(--rf-line);
     border-left-width: 4px;
-    border-radius: 8px;
+    border-radius: 16px;
 }
 
 .rf-settings .rf-log-ok { border-left-color: #3fb950; }
 .rf-settings .rf-log-fail,
 .rf-settings .rf-log-error { border-left-color: #e5534b; }
 .rf-settings .rf-log-warn { border-left-color: #d4a72c; }
+.rf-settings .rf-log-info { border-left-color: #4a90d9; }
 
 .rf-settings .rf-log summary {
     cursor: pointer;
     overflow-wrap: anywhere;
+    font-size: 0.95em; /* 버튼·접이식 칸과 같은 글자 크기로 통일 */
 }
 
 .rf-settings .rf-log-time {
@@ -313,11 +320,19 @@
 
 .rf-settings .rf-logbody {
     margin-top: 6px;
-    font-size: 0.9em;
+    font-size: 0.95em;
     overflow-wrap: anywhere;
 }
 
-.rf-settings .rf-logbody .rf-copy-one { margin-bottom: 6px; }
+/* 기록 복사: 본문 아래 전체 너비 둥근 버튼 (고펜 .gpen-copy-one 과 동일) */
+.rf-settings .rf-logbody .rf-copy-one {
+    width: 100%;
+    box-sizing: border-box;
+    margin-top: 6px;
+    margin-bottom: 0;
+    min-height: 34px;
+    border-radius: 16px;
+}
 
 .rf-settings .rf-logbody pre {
     max-height: min(70vh, 520px);
