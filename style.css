@@ -1,4 +1,4 @@
-/* 새로고침 (refresh_button) — CSS 버전: v1.9.29
+/* 새로고침 (refresh_button) — CSS 버전: v1.9.30
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것! (index.js 의 버전과 같은 숫자로)
  *
  * 주의: .inline-drawer-content 의 display는 건드리지 않는다. (접기/펼치기는 SillyTavern이 제어)
@@ -260,8 +260,8 @@
     padding: 0 14px;
     box-sizing: border-box;
     border: 1px solid var(--rf-line);
-    border-radius: 16px;
-    background: var(--rf-fill);
+    border-radius: 999px; /* 고펜 .gpen-btn 과 같은 알약 모서리 */
+    background: var(--SmartThemeBlurTintColor); /* 고펜 .gpen-btn 과 같은 테마 배경 (회색 안 깔림) */
     color: var(--SmartThemeBodyColor);
     font: inherit;
     font-size: 0.85em;
@@ -269,7 +269,7 @@
     white-space: nowrap;
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
-    transition: border-color 0.15s, background 0.15s;
+    transition: border-color 0.15s;
 }
 
 .rf-settings .rf-copy-all i,
@@ -283,8 +283,7 @@
     .rf-settings .rf-copy-all:hover,
     .rf-settings .rf-clear:hover,
     .rf-settings .rf-copy-one:hover {
-        border-color: var(--rf-accent);
-        background: var(--rf-fill-strong);
+        border-color: var(--SmartThemeQuoteColor, var(--rf-accent)); /* 고펜 .gpen-btn:hover 와 같음 (배경은 그대로) */
     }
 }
 
@@ -321,7 +320,7 @@
     margin-top: 6px;
     margin-bottom: 0;
     min-height: 34px;
-    border-radius: 16px;
+    border-radius: 999px;
 }
 
 .rf-settings .rf-logbody pre {
