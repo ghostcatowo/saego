@@ -1,4 +1,4 @@
-/* 새로고침 (refresh_button) — CSS 버전: v1.9.28
+/* 새로고침 (refresh_button) — CSS 버전: v1.9.29
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것! (index.js 의 버전과 같은 숫자로)
  *
  * 주의: .inline-drawer-content 의 display는 건드리지 않는다. (접기/펼치기는 SillyTavern이 제어)
@@ -296,11 +296,11 @@
     border-radius: 16px;
 }
 
-.rf-settings .rf-log-ok { border-left-color: #3fb950; }
+.rf-settings .rf-log-ok,
+.rf-settings .rf-log-info { border-left-color: #4a90d9; }
+.rf-settings .rf-log-warn { border-left-color: #d4a72c; }
 .rf-settings .rf-log-fail,
 .rf-settings .rf-log-error { border-left-color: #e5534b; }
-.rf-settings .rf-log-warn { border-left-color: #d4a72c; }
-.rf-settings .rf-log-info { border-left-color: #4a90d9; }
 
 .rf-settings .rf-log summary {
     cursor: pointer;

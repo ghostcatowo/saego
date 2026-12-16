@@ -1,6 +1,6 @@
 /**
  * 새로고침 (refresh_button)
- * 코드 버전: v1.9.28
+ * 코드 버전: v1.9.29
  *
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것!
  *   - style.css 맨 위 버전, 아래 VERSION 도 같은 숫자로 같이 올리기
@@ -9,7 +9,7 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const VERSION = 'v1.9.28';
+const VERSION = 'v1.9.29';
 const MODULE = 'refresh_button';
 const SELF_PATH = (() => {
     try { return new URL('.', import.meta.url).pathname; } catch { return ''; }
@@ -22,13 +22,14 @@ const ALIVE = 'rf_page_alive';     // 페이지가 마지막으로 살아 있던
 const DRAFT_KEY = 'rf_draft';        // 입력창 임시저장
 const STREAM_KEY = 'rf_stream';      // 출력 중이던 AI 답변 임시저장
 const ALIVE_LS = 'rf_page_alive_ls'; // 같은 기기·같은 앱의 마지막 상태(앱이 통째로 종료돼 탭 저장소가 비었을 때 확인용)
-const LOG_MAX = 10;                // 기록은 최신 10개까지만 (경고·실패 기록이 밀려나지 않게 참고 기록을 줄임)
-const MAX_INFO = 2;                // 참고(info) 기록은 최신 2건만 보관 (입력창·출력 복구가 한 번에 둘 다 남게)
+const LOG_MAX = 10;                // 기록은 최신 10개까지만 (경고·오류 기록이 밀려나지 않게 정상 기록을 줄임)
+const MAX_INFO = 2;                // 정상(info) 기록은 최신 2건만 보관 (입력창·출력 복구가 한 번에 둘 다 남게)
 const DETAIL_MAX = 2600;           // 기록 상세 최대 글자 수
 const PAGE_START = Date.now();     // 이 페이지가 열린 시각 (생존 시간 계산용)
 const FREEZE_LOG_MIN_MS = 5 * 60 * 1000; // 이 시간 이상 동결됐다가 무사히 돌아온 경우만 기록 (짧은 건 쌓이지 않게)
 const DEFAULTS = { enabled: true, confirm: true, guard: true, protect: true };
-const TAGS = { ok: '막음', fail: '실패', warn: '새로고침', error: '오류', info: '참고' };
+// 기록 등급 라벨은 고펜(HEAD)과 같은 3종: 정상 · 경고 · 오류
+const TAGS = { ok: '정상', info: '정상', warn: '경고', fail: '오류', error: '오류' };
 
 let popupOpen = false;
 let manualReload = false;
@@ -61,7 +62,7 @@ let unloading = '';          // '' | 'pagehide' | 'bfcache'
 
 /* ---------------- 설정 ---------------- */
 
-// 기록 정리: 참고(info) 기록은 최신 MAX_INFO 건만, 전체는 최신 LOG_MAX 개까지만 남김
+// 기록 정리: 정상(info) 기록은 최신 MAX_INFO 건만, 전체는 최신 LOG_MAX 개까지만 남김
 function trimLog(arr) {
     let info = 0;
     for (let i = 0; i < arr.length; i++) {
@@ -80,14 +81,14 @@ function getSettings() {
     if (!Array.isArray(s.log)) s.log = [];
     const beforeLen = s.log.length;
     trimLog(s.log);
-    // 참고 기록 정리나 10개 초과분 축소로 실제 길이가 줄었으면 바로 저장 (옛 저장분도 바로 정리)
+    // 정상 기록 정리나 10개 초과분 축소로 실제 길이가 줄었으면 바로 저장 (옛 저장분도 바로 정리)
     if (s.log.length < beforeLen) saveSettingsDebounced();
     return s;
 }
 
 /* ---------------- 로그 ---------------- */
 // 새로고침이 안 막혔을 때, 또는 오류가 났을 때 원인을 확인하려고 남기는 기록이에요.
-// 'ok' 막음(초록) / 'fail' 실패(빨강) / 'warn' 새로고침·직접 한 것 포함(노랑) / 'error' 오류(빨강) / 'info' 참고(최신 2건만)
+// 라벨 3종 (고펜과 동일) — 'ok' 정상(파랑) / 'info' 정상(파랑, 최신 2건만) / 'warn' 경고(노랑) / 'fail' 오류(빨강) / 'error' 오류(빨강)
 
 const pad = (n) => String(n).padStart(2, '0');
 const clip = (str, n) => (str.length > n ? `${str.slice(0, n)}…` : str);
@@ -106,7 +107,7 @@ function fmtShortTime(ts) {
 
 // 펼친 상세·복사에 쓰는 한 건의 글: 맨 첫 줄은 언제나 사유, 그 아래에 상세(있을 때만, 빈 줄로 구분)
 function formatLogEntry(item) {
-    const head = `[${TAGS[item.type] || '참고'}] ${item.text}${item.n > 1 ? ` (×${item.n})` : ''} (${fmtTime(item.t)})`;
+    const head = `[${TAGS[item.type] || '오류'}] ${item.text}${item.n > 1 ? ` (×${item.n})` : ''} (${fmtTime(item.t)})`;
     return item.detail ? `${head}\n\n${item.detail}` : head;
 }
 
@@ -195,7 +196,7 @@ function renderLog() {
 
         // 제목은 한 줄: [사유 태그] 시간 (×N) — 고펜 기록 제목과 같은 모양
         const sum = document.createElement('summary');
-        sum.textContent = `[${TAGS[item.type] || '참고'}] ${fmtShortTime(item.t)}${item.n > 1 ? ` (×${item.n})` : ''}`;
+        sum.textContent = `[${TAGS[item.type] || '오류'}] ${fmtShortTime(item.t)}${item.n > 1 ? ` (×${item.n})` : ''}`;
 
         const body = document.createElement('div');
         body.className = 'rf-logbody';
@@ -600,7 +601,7 @@ function buildReport({ kind, facts, guess, prev, now, type, discarded, hadSessio
 }
 
 // 페이지가 열린 이유를 확인해서 기록 (startHeartbeat 보다 먼저 불러야 함)
-// 빨강(실패) = 사용자가 안 했는데 탭이 종료·폐기된 경우 / 노랑 = 새로고침·앱 재실행 (직접 한 것 포함)
+// 빨강(오류) = 사용자가 안 했는데 탭이 종료·폐기된 경우 / 노랑(경고) = 새로고침·앱 재실행 (직접 한 것 포함)
 function checkLoadReason() {
     const prevSession = readAlive();
     const prevLS = readAliveLS();
@@ -648,7 +649,7 @@ function checkLoadReason() {
 
     const base = { now, type, discarded, hadSession };
 
-    // 사용자가 한 게 아닌데 페이지가 사라진 경우만 '실패'
+    // 사용자가 한 게 아닌데 페이지가 사라진 경우만 '오류'
     if (discarded || abrupt) {
         const prev = prevSession;
         let kind;
@@ -672,7 +673,7 @@ function checkLoadReason() {
         return;
     }
 
-    // 정상적으로 닫히고 다시 열렸다면 직접 한 새로고침일 수 있어서 실패로 치지 않음
+    // 정상적으로 닫히고 다시 열렸다면 직접 한 새로고침일 수 있어서 오류로 치지 않음
     if (type === 'reload') {
         addLog('warn', '원인 미확인 새로고침', buildReport({
             ...base,
