@@ -1,6 +1,6 @@
 /**
  * 새로고침 (refresh_button)
- * 코드 버전: v1.9.27
+ * 코드 버전: v1.9.28
  *
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것!
  *   - style.css 맨 위 버전, 아래 VERSION 도 같은 숫자로 같이 올리기
@@ -9,7 +9,7 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const VERSION = 'v1.9.27';
+const VERSION = 'v1.9.28';
 const MODULE = 'refresh_button';
 const SELF_PATH = (() => {
     try { return new URL('.', import.meta.url).pathname; } catch { return ''; }
@@ -23,7 +23,7 @@ const DRAFT_KEY = 'rf_draft';        // 입력창 임시저장
 const STREAM_KEY = 'rf_stream';      // 출력 중이던 AI 답변 임시저장
 const ALIVE_LS = 'rf_page_alive_ls'; // 같은 기기·같은 앱의 마지막 상태(앱이 통째로 종료돼 탭 저장소가 비었을 때 확인용)
 const LOG_MAX = 10;                // 기록은 최신 10개까지만 (경고·실패 기록이 밀려나지 않게 참고 기록을 줄임)
-const MAX_INFO = 1;                // 참고(info) 기록은 최신 1건만 보관
+const MAX_INFO = 2;                // 참고(info) 기록은 최신 2건만 보관 (입력창·출력 복구가 한 번에 둘 다 남게)
 const DETAIL_MAX = 2600;           // 기록 상세 최대 글자 수
 const PAGE_START = Date.now();     // 이 페이지가 열린 시각 (생존 시간 계산용)
 const FREEZE_LOG_MIN_MS = 5 * 60 * 1000; // 이 시간 이상 동결됐다가 무사히 돌아온 경우만 기록 (짧은 건 쌓이지 않게)
@@ -87,7 +87,7 @@ function getSettings() {
 
 /* ---------------- 로그 ---------------- */
 // 새로고침이 안 막혔을 때, 또는 오류가 났을 때 원인을 확인하려고 남기는 기록이에요.
-// 'ok' 막음(초록) / 'fail' 실패(빨강) / 'warn' 새로고침·직접 한 것 포함(노랑) / 'error' 오류(빨강) / 'info' 참고(최신 1건만)
+// 'ok' 막음(초록) / 'fail' 실패(빨강) / 'warn' 새로고침·직접 한 것 포함(노랑) / 'error' 오류(빨강) / 'info' 참고(최신 2건만)
 
 const pad = (n) => String(n).padStart(2, '0');
 const clip = (str, n) => (str.length > n ? `${str.slice(0, n)}…` : str);
@@ -507,7 +507,7 @@ function startHeartbeat() {
     document.addEventListener('resume', () => {
         const frozenMs = lastFreezeAt ? Date.now() - lastFreezeAt : 0;
         if (frozenMs > freezeMaxMs) freezeMaxMs = frozenMs;
-        // 오래(5분 이상) 동결됐다가 새로고침 없이 돌아온 경우만 남김 (참고 기록은 최신 1건만 유지)
+        // 오래(5분 이상) 동결됐다가 새로고침 없이 돌아온 경우만 남김 (참고 기록은 최신 2건만 유지)
         if (getSettings().guard && lastFreezeAt && frozenMs >= FREEZE_LOG_MIN_MS) {
             addLog('info', '동결 후 복귀', [
                 section('결과', [`동결 시간: 약 ${fmtDur(frozenMs)} (새로고침 없이 복귀)`]),
@@ -746,7 +746,7 @@ function buildSettingsHtml() {
                     ${segBlock('guard', '새로고침 방지',
                         '백그라운드 강제 새로고침을 줄여줘요.')}
                     ${segBlock('protect', '입력·출력 복구',
-                        '강제 새로고침 시 쓰던 입력창 글과<br>생성되던 답변을 끊긴 지점까지 복구해요.<br>답변 복구는 스트리밍을 켠 경우에만 돼요.<br>임시저장은 24시간 동안만 보관해요.')}
+                        '강제 새로고침 시 쓰던 입력창 글과<br>생성되던 출력을 끊긴 지점까지 복구해요.<br>출력 복구는 스트리밍을 켠 경우에만 돼요.<br>임시저장은 24시간 동안만 보관해요.')}
                     <div class="rf-legend">
                         초록 = 방지 켜짐 · 빨강 = 방지 꺼짐<br>
                         노랑 = 방지 켜짐 · 새로고침 꺼짐
@@ -953,7 +953,7 @@ function applyStreamRestore(st, saved) {
 }
 
 function logStreamRestoreFail(st, saved, reason) {
-    addLog('info', '출력 복구 안 됨', [
+    addLog('warn', '출력 복구 안 됨', [
         section('결과', ['복구하지 못했어요', `사유: ${reason}`]),
         section('참고', [
             `이전 페이지는 답변 생성 중이었나: ${prevBeat ? yesNo(!!prevBeat.gen) : '알 수 없음'}`,
