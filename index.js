@@ -1,6 +1,6 @@
 /**
  * 새로고침 (refresh_button)
- * 코드 버전: v1.9.26
+ * 코드 버전: v1.9.27
  *
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것!
  *   - style.css 맨 위 버전, 아래 VERSION 도 같은 숫자로 같이 올리기
@@ -9,7 +9,7 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const VERSION = 'v1.9.26';
+const VERSION = 'v1.9.27';
 const MODULE = 'refresh_button';
 const SELF_PATH = (() => {
     try { return new URL('.', import.meta.url).pathname; } catch { return ''; }
@@ -98,6 +98,18 @@ function fmtTime(ts) {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+// 카드 제목용 짧은 시간 (고펜 기록 제목과 같은 YY/MM/DD HH:MM)
+function fmtShortTime(ts) {
+    const d = new Date(ts);
+    return `${String(d.getFullYear()).slice(-2)}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// 펼친 상세·복사에 쓰는 한 건의 글: 맨 첫 줄은 언제나 사유, 그 아래에 상세(있을 때만, 빈 줄로 구분)
+function formatLogEntry(item) {
+    const head = `[${TAGS[item.type] || '참고'}] ${item.text}${item.n > 1 ? ` (×${item.n})` : ''} (${fmtTime(item.t)})`;
+    return item.detail ? `${head}\n\n${item.detail}` : head;
+}
+
 function fmtDur(ms) {
     const sec = Math.max(0, Math.round(ms / 1000));
     if (sec < 60) return `${sec}초`;
@@ -160,12 +172,6 @@ function captureOwnErrors() {
 
 function renderLog() {
     const s = getSettings();
-    const badge = document.querySelector('.rf-settings .rf-badge');
-    if (badge) badge.textContent = String(s.log.length);
-
-    const count = document.querySelector('.rf-settings .rf-logcount');
-    if (count) count.textContent = `기록 ${s.log.length}개`;
-
     const list = document.querySelector('.rf-settings .rf-log-list');
     if (!list) return;
 
@@ -187,31 +193,21 @@ function renderLog() {
         det.dataset.k = `${item.t}:${item.type}:${item.text}`;
         if (opened.has(det.dataset.k)) det.open = true;
 
+        // 제목은 한 줄: [사유 태그] 시간 (×N) — 고펜 기록 제목과 같은 모양
         const sum = document.createElement('summary');
-        const time = document.createElement('div');
-        time.className = 'rf-log-time';
-        time.textContent = fmtTime(item.t);
-        const text = document.createElement('div');
-        text.className = 'rf-log-text';
-        const tag = document.createElement('span');
-        tag.className = 'rf-log-tag';
-        tag.textContent = TAGS[item.type] || '참고';
-        text.append(tag, ` ${item.text}${item.n > 1 ? ` (×${item.n})` : ''}`);
-        sum.append(time, text);
+        sum.textContent = `[${TAGS[item.type] || '참고'}] ${fmtShortTime(item.t)}${item.n > 1 ? ` (×${item.n})` : ''}`;
 
         const body = document.createElement('div');
         body.className = 'rf-logbody';
-        if (item.detail) {
-            const pre = document.createElement('pre');
-            pre.textContent = item.detail;
-            body.append(pre);
-        }
+        const pre = document.createElement('pre');
+        pre.textContent = formatLogEntry(item); // 첫 줄은 항상 사유, 그 아래 상세
+        body.append(pre);
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'rf-copy-one';
         btn.dataset.i = String(i);
-        btn.textContent = '복사';
-        body.append(btn); // 본문(pre) 아래에 복사 버튼
+        btn.innerHTML = '<i class="fa-solid fa-copy"></i><span>복사</span>';
+        body.append(btn); // 본문(pre) 아래 전체 너비로 복사 버튼
 
         det.append(sum, body);
         list.appendChild(det);
@@ -259,10 +255,8 @@ function buildLogText(indices) {
     const picked = indices ? indices.filter((i) => s.log[i]) : s.log.map((_, i) => i);
     const body = picked.length
         ? picked.map((i) => {
-            const x = s.log[i];
-            const lines = [`${i + 1}. ${fmtTime(x.t)} [${TAGS[x.type] || '참고'}] ${x.text}${x.n > 1 ? ` (×${x.n})` : ''}`];
-            if (x.detail) lines.push(...x.detail.split('\n').map((l) => `   ${l}`));
-            return lines.join('\n');
+            const [head, ...rest] = formatLogEntry(s.log[i]).split('\n'); // 첫 줄은 사유, 그 아래 상세
+            return [`${i + 1}. ${head}`, ...rest].join('\n');
         }).join('\n\n')
         : '(기록 없음)';
     const title = indices
@@ -285,13 +279,21 @@ function fallbackCopy(text) {
     return ok;
 }
 
-// 복사됐다는 표시는 알림 대신 버튼 글자를 잠깐 바꿔서 보여줌
-function flashBtn(btn, label) {
+// 복사됐다는 표시는 알림 대신 버튼 글자·아이콘을 잠깐 바꿔서 보여줌 (아이콘+글자 버튼도 원래대로 복구)
+function flashBtn(btn, label, icon = 'fa-solid fa-check') {
     if (!btn) return;
-    if (!btn.dataset.label) btn.dataset.label = btn.textContent;
-    btn.textContent = label;
+    const span = btn.querySelector('span');
+    const i = btn.querySelector('i');
+    if (!btn.dataset.label) btn.dataset.label = span ? span.textContent : btn.textContent;
+    if (i && !btn.dataset.icon) btn.dataset.icon = i.className;
+    if (span) span.textContent = label; else btn.textContent = label;
+    if (i) i.className = icon;
     clearTimeout(btn._rfT);
-    btn._rfT = setTimeout(() => { btn.textContent = btn.dataset.label; }, 1500);
+    btn._rfT = setTimeout(() => {
+        if (span) span.textContent = btn.dataset.label; else btn.textContent = btn.dataset.label;
+        const back = btn.querySelector('i');
+        if (back && btn.dataset.icon) back.className = btn.dataset.icon;
+    }, 1500);
 }
 
 async function copyLog(btn, indices) {
@@ -730,7 +732,7 @@ function buildSettingsHtml() {
             <div class="inline-drawer-content">
                 <div class="rf-tabs" role="tablist">
                     <button type="button" class="rf-tab" role="tab" data-tab="settings">설정</button>
-                    <button type="button" class="rf-tab" role="tab" data-tab="log">기록 <span class="rf-badge">0</span></button>
+                    <button type="button" class="rf-tab" role="tab" data-tab="log">기록</button>
                 </div>
 
                 <div class="rf-pane" data-pane="settings">
@@ -753,10 +755,10 @@ function buildSettingsHtml() {
 
                 <div class="rf-pane" data-pane="log">
                     <div class="rf-logbar">
-                        <span class="rf-logcount">기록 0개</span>
-                        <span class="rf-logbtns">
-                            <button type="button" class="rf-clear">기록 지우기</button>
-                        </span>
+                        <div class="rf-logbtns">
+                            <button type="button" class="rf-copy-all"><i class="fa-solid fa-copy"></i><span>전체 복사</span></button>
+                            <button type="button" class="rf-clear"><i class="fa-solid fa-trash"></i><span>지우기</span></button>
+                        </div>
                     </div>
                     <textarea class="rf-log-raw" readonly></textarea>
                     <div class="rf-log-list"></div>
@@ -1115,6 +1117,10 @@ jQuery(() => {
     $root.on('click', '.rf-tab', function () {
         activeTab = this.dataset.tab;
         updateTabs();
+    });
+    $root.on('click', '.rf-copy-all', function () {
+        if (!getSettings().log.length) return; // 기록이 없으면 복사하지 않음 (고펜과 같음)
+        copyLog(this, null);
     });
     $root.on('click', '.rf-copy-one', function () { copyLog(this, [Number(this.dataset.i)]); });
     $root.on('click', '.rf-clear', () => {
