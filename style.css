@@ -1,4 +1,4 @@
-/* 새로고침 (refresh_button) — CSS 버전: v1.9.26
+/* 새로고침 (refresh_button) — CSS 버전: v1.9.27
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것! (index.js 의 버전과 같은 숫자로)
  *
  * 주의: .inline-drawer-content 의 display는 건드리지 않는다. (접기/펼치기는 SillyTavern이 제어)
@@ -91,15 +91,6 @@
     border-bottom-color: var(--SmartThemeBodyColor);
     font-weight: 600;
     opacity: 1;
-}
-
-.rf-settings .rf-badge {
-    padding: 0 7px;
-    border-radius: 999px;
-    background: rgba(127, 127, 127, 0.25);
-    font-size: 0.8em;
-    font-weight: 500;
-    line-height: 1.6;
 }
 
 .rf-settings .rf-pane-hidden { display: none !important; }
@@ -236,6 +227,7 @@
 
 .rf-settings .rf-reload:focus-visible,
 .rf-settings .rf-tab:focus-visible,
+.rf-settings .rf-copy-all:focus-visible,
 .rf-settings .rf-clear:focus-visible,
 .rf-settings .rf-copy-one:focus-visible,
 .rf-settings .rf-seg button:focus-visible {
@@ -251,30 +243,49 @@
     justify-content: space-between;
     gap: 8px;
     margin: 8px 0 12px;
-    font-size: 0.85em;
 }
 
 .rf-settings .rf-logbtns { display: flex; gap: 6px; }
 
+/* 전체 복사·지우기·기록 복사: 고펜 .gpen-btn 과 같은 톤의 알약 버튼 */
+.rf-settings .rf-copy-all,
 .rf-settings .rf-clear,
 .rf-settings .rf-copy-one {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-height: 34px; /* 전체 복사·지우기 버튼 (고펜 .gpen-clear/.gpen-copy-all 과 같은 높이) */
+    gap: 6px;
+    min-height: 34px; /* 전체 복사·지우기·복사 모두 같은 높이 (고펜 .gpen-copy-all/.gpen-clear/.gpen-copy-one 과 같음) */
     margin: 0;
     padding: 0 14px;
+    box-sizing: border-box;
     border: 1px solid var(--rf-line);
     border-radius: 16px;
-    background: transparent;
+    background: var(--rf-fill);
     color: var(--SmartThemeBodyColor);
     font: inherit;
-    font-size: 0.82em;
+    font-size: 0.85em;
     line-height: 1;
     white-space: nowrap;
-    opacity: 0.75;
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
+    transition: border-color 0.15s, background 0.15s;
+}
+
+.rf-settings .rf-copy-all i,
+.rf-settings .rf-clear i,
+.rf-settings .rf-copy-one i {
+    margin: 0;
+    line-height: 1;
+}
+
+@media (hover: hover) {
+    .rf-settings .rf-copy-all:hover,
+    .rf-settings .rf-clear:hover,
+    .rf-settings .rf-copy-one:hover {
+        border-color: var(--rf-accent);
+        background: var(--rf-fill-strong);
+    }
 }
 
 .rf-settings .rf-log {
@@ -296,27 +307,6 @@
     overflow-wrap: anywhere;
     font-size: 0.95em; /* 버튼·접이식 칸과 같은 글자 크기로 통일 */
 }
-
-.rf-settings .rf-log-time {
-    font-size: 0.75em;
-    font-variant-numeric: tabular-nums;
-    opacity: 0.6;
-}
-
-.rf-settings .rf-log-text {
-    margin-top: 2px;
-    font-size: 0.88em;
-    line-height: 1.45;
-    word-break: keep-all;
-    overflow-wrap: anywhere;
-}
-
-.rf-settings .rf-log-tag { font-weight: 700; }
-.rf-settings .rf-log-ok .rf-log-tag { color: #3fb950; }
-.rf-settings .rf-log-fail .rf-log-tag,
-.rf-settings .rf-log-error .rf-log-tag { color: #e5534b; }
-.rf-settings .rf-log-warn .rf-log-tag { color: #d4a72c; }
-.rf-settings .rf-log-info .rf-log-tag { opacity: 0.7; }
 
 .rf-settings .rf-logbody {
     margin-top: 6px;
