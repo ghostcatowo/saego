@@ -1,6 +1,6 @@
 /**
  * 새로고침 (refresh_button)
- * 코드 버전: v1.9.30
+ * 코드 버전: v1.9.31
  *
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것!
  *   - style.css 맨 위 버전, 아래 VERSION 도 같은 숫자로 같이 올리기
@@ -9,7 +9,7 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const VERSION = 'v1.9.30';
+const VERSION = 'v1.9.31';
 const MODULE = 'refresh_button';
 const SELF_PATH = (() => {
     try { return new URL('.', import.meta.url).pathname; } catch { return ''; }
@@ -21,24 +21,29 @@ const USER_FLAG = 'rf_user_reload'; // 당겨서·F5 등 사용자가 브라우�
 const ALIVE = 'rf_page_alive';     // 페이지가 마지막으로 살아 있던 때의 상태(탭 단위로 저장)
 const DRAFT_KEY = 'rf_draft';        // 입력창 임시저장
 const STREAM_KEY = 'rf_stream';      // 출력 중이던 AI 답변 임시저장
+const PENDING_KEY = 'rf_stream_pending'; // 복구 대기·실패 기록 (새 생성이 덮어쓰거나 지우지 못하게 따로 보관)
 const ALIVE_LS = 'rf_page_alive_ls'; // 같은 기기·같은 앱의 마지막 상태(앱이 통째로 종료돼 탭 저장소가 비었을 때 확인용)
 const LOG_MAX = 10;                // 기록은 최신 10개까지만 (경고·오류 기록이 밀려나지 않게 정상 기록을 줄임)
 const MAX_INFO = 2;                // 정상(info) 기록은 최신 2건만 보관 (입력창·출력 복구가 한 번에 둘 다 남게)
 const DETAIL_MAX = 2600;           // 기록 상세 최대 글자 수
 const PAGE_START = Date.now();     // 이 페이지가 열린 시각 (생존 시간 계산용)
 const FREEZE_LOG_MIN_MS = 5 * 60 * 1000; // 이 시간 이상 동결됐다가 무사히 돌아온 경우만 기록 (짧은 건 쌓이지 않게)
-const DEFAULTS = { enabled: true, confirm: true, guard: true, protect: true };
+const DEFAULTS = { enabled: true, confirm: true, guard: true, protect: true, protectForced: true, protectManual: false };
 // 기록 등급 라벨은 고펜(HEAD)과 같은 3종: 정상 · 경고 · 오류
 const TAGS = { ok: '정상', info: '정상', warn: '경고', fail: '오류', error: '오류' };
 
 let popupOpen = false;
 let manualReload = false;
 let forcedReload = false;
+let directReload = false;   // 직접 새로고침(확장 버튼·브라우저 새로고침, FLAG/USER_FLAG)으로 확인된 경우만 true
 let generating = false;
 let streamText = '';
 let streamStartLen = -1;
 let lastStreamSave = 0;
 const PROTECT_TTL_MS = 24 * 60 * 60 * 1000; // 임시저장 유효 시간 (24시간 고정) — 백그라운드에 오래 있다 돌아오는 경우를 고려
+const SAVE_WAIT_MS = 10000;   // 복구한 답변의 저장(saveChatConditional)을 기다리는 최대 시간
+const VERIFY_TRIES = 3;       // 서버 재조회 확인 횟수
+const VERIFY_GAP_MS = 700;    // 서버 재조회 간격
 const myLockName = `rf-keepalive-${Math.random().toString(36).slice(2)}`;
 let lockAbort = null;
 let lockErrNoted = false;
@@ -47,8 +52,9 @@ const NAV_SEEN = 'rf_nav_seen';  // 이전 페이지가 마지막으로 받은 �
 const expiredAge = {};          // 읽다가 만료돼서 지운 임시저장의 나이(ms)
 const MY_SID = Math.random().toString(36).slice(2); // 이 페이지가 쓴 임시저장 표시 (다른 탭 것을 안 지우려고)
 let streamChatId = '';     // 이번 생성을 시작한 채팅 ID
-let restorePending = null; // 채팅이 늦게 불러와져서 보류 중인 출력 복구
+let restorePending = false; // 대기 키(PENDING_KEY)에 있는 기록을 그 채팅이 열릴 때 다시 시도할지
 let stRef = null;          // SillyTavern script.js 모듈 (채팅 수 확인용)
+let groupMod = null;       // scripts/group-chats.js 모듈 (그룹 채팅 확인용: selected_group)
 let streamLen = 0;         // 마지막으로 저장한 출력 글자 수
 let prevBeat = null;       // 이전 페이지의 마지막 신호 (복구 실패 사유 설명용)
 let freezeCount = 0;       // 이 페이지가 동결된 횟수
@@ -251,7 +257,7 @@ function buildLogText(indices) {
         `[새로고침 확장 ${VERSION}] 로그 복사 시각 ${fmtTime(Date.now())}`,
         `브라우저: ${browserInfo()}`,
         `지원: 탐색API ${yn(window.navigation)} / WebLock ${yn(navigator.locks)} / 보안연결 ${yn(window.isSecureContext)} / 설치앱모드 ${yn(standalone)}`,
-        `설정: 방지 ${s.guard ? '켜짐' : '꺼짐'} / 새로고침 기능 ${s.enabled ? '켜짐' : '꺼짐'} / 복구 ${s.protect ? '켜짐' : '꺼짐'}`,
+        `설정: 방지 ${s.guard ? '켜짐' : '꺼짐'} / 새로고침 기능 ${s.enabled ? '켜짐' : '꺼짐'} / 복구 ${s.protect ? `켜짐 (강제 새로고침 ${onOff(s.protectForced)} · 직접 새로고침 ${onOff(s.protectManual)})` : '꺼짐'}`,
     ];
     const picked = indices ? indices.filter((i) => s.log[i]) : s.log.map((_, i) => i);
     const body = picked.length
@@ -427,18 +433,19 @@ function releaseLock() {
     lockAbort = null;
 }
 
-// 방지 기능은 '새로고침 활성화'와 상관없이 자기 설정(guard)만 따름
+// 방지(Web Lock)는 '새로고침 방지' 설정(guard)만 따름.
+// navigate 기록은 방지 켜짐/꺼짐과 상관없이 항상 남김 (직접/코드 새로고침 구분용 — 막지는 않음)
 function applyGuard() {
     const on = getSettings().guard;
     const nav = window.navigation;
     document.documentElement.classList.toggle('rf-guard', on);
     nav?.removeEventListener('navigate', onNavigate);
+    nav?.addEventListener('navigate', onNavigate);
 
     if (!on) {
         releaseLock();
         return;
     }
-    nav?.addEventListener('navigate', onNavigate);
     acquireLock();
 }
 
@@ -485,7 +492,7 @@ function beat(why) {
             tok: Math.max(streamLen, streamText.length) > 0, // 받은 글자가 있었나 (스트리밍 꺼짐 구분용)
             fc: freezeCount,
             fmax: freezeMaxMs,
-            cfg: `${s.guard ? 1 : 0}${s.protect ? 1 : 0}${s.enabled ? 1 : 0}`,
+            cfg: cfgCode(s),
             lock: !!lockAbort,
             ...loadSnapshot(),
         });
@@ -530,9 +537,15 @@ function section(title, lines) {
     return `■ ${title}\n${lines.filter(Boolean).map((l) => ` ${l}`).join('\n')}`;
 }
 
+function cfgCode(s) {
+    return `${s.guard ? 1 : 0}${s.protect ? 1 : 0}${s.protectForced ? 1 : 0}${s.protectManual ? 1 : 0}${s.enabled ? 1 : 0}`;
+}
+
 function cfgText(c) {
-    if (typeof c !== 'string' || c.length !== 3) return '기록 없음 (이전 버전)';
-    return `방지 ${onOff(c[0] === '1')} / 복구 ${onOff(c[1] === '1')} / 새로고침 기능 ${onOff(c[2] === '1')}`;
+    if (typeof c !== 'string') return '기록 없음 (이전 버전)';
+    if (c.length === 3) return `방지 ${onOff(c[0] === '1')} / 복구 ${onOff(c[1] === '1')} / 새로고침 기능 ${onOff(c[2] === '1')}`; // 예전 형식
+    if (c.length !== 5) return '기록 없음 (이전 버전)';
+    return `방지 ${onOff(c[0] === '1')} / 복구 ${onOff(c[1] === '1')} (강제 새로고침 ${onOff(c[2] === '1')}·직접 새로고침 ${onOff(c[3] === '1')}) / 새로고침 기능 ${onOff(c[4] === '1')}`;
 }
 
 // 이전 페이지 마지막 신호 5분 전~직후에 있었던 이 확장의 오류
@@ -571,12 +584,12 @@ function prevLines(prev, now) {
 function envLines(type, discarded, hadSession, prev) {
     const s = getSettings();
     const standalone = window.matchMedia?.('(display-mode: standalone)')?.matches || navigator.standalone === true;
-    const cur = `방지 ${onOff(s.guard)} / 복구 ${onOff(s.protect)} / 새로고침 기능 ${onOff(s.enabled)}`;
+    const cur = `방지 ${onOff(s.guard)} / 복구 ${onOff(s.protect)} (강제 새로고침 ${onOff(s.protectForced)}·직접 새로고침 ${onOff(s.protectManual)}) / 새로고침 기능 ${onOff(s.enabled)}`;
     const lines = [
         `브라우저: ${browserInfo()}`,
         `실행 방식: ${standalone ? '설치앱(PWA)' : '브라우저 탭'} / 기기 메모리 ${navigator.deviceMemory ? `약 ${navigator.deviceMemory}GB` : '확인 불가'} / 코어 ${navigator.hardwareConcurrency || '?'}개`,
         `이번 로드: ${type} / 폐기 ${yesNo(discarded)} / 세션 저장소 ${hadSession ? '있음' : '비어 있음'}`,
-        `이전 설정: ${cfgText(prev?.cfg)}${prev && prev.cfg && prev.cfg !== `${s.guard ? 1 : 0}${s.protect ? 1 : 0}${s.enabled ? 1 : 0}` ? ' (현재와 다름)' : ''}`,
+        `이전 설정: ${cfgText(prev?.cfg)}${prev && prev.cfg && prev.cfg !== cfgCode(s) ? ' (현재와 다름)' : ''}`,
         `현재 설정: ${cur}`,
     ];
     if (prev && typeof prev.lock === 'boolean') lines.push(`이전 Web Lock: ${prev.lock ? '쥐고 있었음' : '없었음'}`);
@@ -589,7 +602,9 @@ function buildReport({ kind, facts, guess, prev, now, type, discarded, hadSessio
     return [
         section('결과', [
             `분류: ${kind}`,
-            `입력·출력 복구: ${s.protect ? '켜짐 (결과는 별도 기록: 입력창 복구 / 출력 복구)' : '꺼짐'}`,
+            `입력·출력 복구: ${s.protect
+                ? `켜짐 (강제 새로고침 ${onOff(s.protectForced)} · 직접 새로고침 ${onOff(s.protectManual)}) — 결과는 별도 기록: 입력창 복구 / 출력 복구`
+                : '꺼짐'}`,
         ]),
         section('진단', [
             `확인된 사실: ${facts.join(' / ')}`,
@@ -633,12 +648,14 @@ function checkLoadReason() {
     prevBeat = prevSession || prevLS;
     if (discarded || abrupt || coldKill) forcedReload = true;
 
-    // 15초 안에 한 것만 '직접'으로 인정
+    // 15초 안에 한 것만 '직접'으로 인정 (FLAG·USER_FLAG 가 있을 때만 — 코드가 한 새로고침은 제외)
     if (manualAt && now - manualAt < 15000) {
+        directReload = true;
         addLog('warn', '직접 새로고침', '경로: 확장 새로고침 버튼');
         return;
     }
     if (userAt && now - userAt < 15000) {
+        directReload = true;
         addLog('warn', '직접 새로고침', '경로: 당겨서·F5 등 브라우저 새로고침');
         return;
     }
@@ -712,8 +729,8 @@ function checkLoadReason() {
 function segBlock(key, title, hint) {
     return `
         <div class="rf-block" data-key="${key}">
-            <div class="rf-title">${title}</div>
-            <div class="rf-hint">${hint}</div>
+            <div class="rf-title"><span class="rf-title-text">${title}</span><button type="button" class="rf-help" aria-expanded="false" aria-controls="rf-hint-${key}" aria-label="${title} 설명"><i class="fa-regular fa-circle-question"></i></button></div>
+            <div class="rf-hint" id="rf-hint-${key}">${hint}</div>
             <div class="rf-seg" role="radiogroup" aria-label="${title}">
                 <button type="button" role="radio" data-val="1">켜기</button>
                 <button type="button" role="radio" data-val="0">끄기</button>
@@ -747,7 +764,11 @@ function buildSettingsHtml() {
                     ${segBlock('guard', '새로고침 방지',
                         '백그라운드 강제 새로고침을 줄여줘요.')}
                     ${segBlock('protect', '입력·출력 복구',
-                        '강제 새로고침 시 쓰던 입력창 글과<br>생성되던 출력을 끊긴 지점까지 복구해요.<br>출력 복구는 스트리밍을 켠 경우에만 돼요.<br>임시저장은 24시간 동안만 보관해요.')}
+                        '강제 새로고침(백그라운드 강제 종료·탭 폐기)과 직접 새로고침(버튼·브라우저 새로고침)을 각각 켜고 끌 수 있어요.<br>복구한 답변은 서버에 저장된 것을 확인한 뒤에만 임시 기록을 지우고, 같은 기록의 자동 복구는 1번만 시도해요.<br>실리태번 자체 새로고침·원인 미확인 새로고침은 자동 복구하지 않고 임시 기록도 지우지 않아요.<br>출력 복구는 스트리밍을 켠 경우에만 돼요. 임시저장은 24시간 동안만 보관해요.')}
+                    <div class="rf-checks" data-for="protect">
+                        <label class="rf-check"><input type="checkbox" data-key="protectForced"><span>강제 새로고침</span></label>
+                        <label class="rf-check"><input type="checkbox" data-key="protectManual"><span>직접 새로고침</span></label>
+                    </div>
                     <div class="rf-legend">
                         초록 = 방지 켜짐 · 빨강 = 방지 꺼짐<br>
                         노랑 = 방지 켜짐 · 새로고침 꺼짐
@@ -788,13 +809,21 @@ function refreshUI() {
     $root.find('.rf-reload').prop('disabled', !s.enabled);
     $root.find('.rf-block[data-key="confirm"]')
         .toggleClass('rf-dim', !s.enabled)
-        .find('button').prop('disabled', !s.enabled);
+        .find('.rf-seg button').prop('disabled', !s.enabled);
 
     $root.find('.rf-block').each(function () {
         const value = s[this.dataset.key];
         $(this).find('.rf-seg button').each(function () {
             this.setAttribute('aria-checked', String((this.dataset.val === '1') === value));
         });
+    });
+
+    // 입력·출력 복구 아래 체크박스: 값 반영, 복구를 끄면 숨기지 않고 흐리게 + 선택 불가 (최초 렌더링에도 즉시 적용)
+    const $checks = $root.find('.rf-checks');
+    $checks.toggleClass('rf-dim', !s.protect);
+    $checks.find('input[type="checkbox"]').each(function () {
+        this.checked = !!s[this.dataset.key];
+        this.disabled = !s.protect;
     });
 
     // 표시등: 방지 켜짐=초록 / 방지만 켜짐(새로고침 기능 꺼짐)=노랑 / 방지 꺼짐=빨강
@@ -814,6 +843,7 @@ function refreshUI() {
         clearTimeout(draftTimer);
         removeTempShared(DRAFT_KEY);
         removeTempShared(STREAM_KEY);
+        removeTempShared(PENDING_KEY);
     }
     updateTabs();
     applyGuard();
@@ -889,15 +919,27 @@ function syncDraft() {
     else clearDraft();
 }
 
+// 새로고침 3분류: 강제(discarded·abrupt·coldKill) / 직접(FLAG·USER_FLAG 만) / 코드·원인 미확인(other)
+function restoreKind() {
+    if (directReload) return 'manual';
+    if (forcedReload) return 'forced';
+    return 'other';
+}
+
 async function restoreDraft() {
     if (!getSettings().protect) return;
-    if (!forcedReload) { clearTimeout(draftTimer); removeTempShared(DRAFT_KEY); return; }
+    const s = getSettings();
+    const kind = restoreKind();
+    if (kind === 'other') return; // 코드 새로고침·원인 미확인: 자동 복구하지 않고 임시 기록도 지우지 않음
+    const allowed = kind === 'forced' ? s.protectForced : s.protectManual;
+    if (!allowed) { clearTimeout(draftTimer); removeTempShared(DRAFT_KEY); return; } // 꺼 둔 유형 → 예전처럼 정리
     const ta = document.getElementById('send_textarea');
     if (!ta || ta.value) return;
     const { data: saved } = await readTempSafe(DRAFT_KEY);
     if (!saved?.text || ta.value) return;
     ta.value = saved.text;
     ta.dispatchEvent(new Event('input', { bubbles: true }));
+    writeTemp(DRAFT_KEY, { t: Date.now(), text: saved.text }); // 되살린 직후 새 페이지 소유(sid)로 덮어씀 (곧바로 전송해도 옛 기록이 남지 않게)
     addLog('info', '입력창 복구', `임시저장된 작성 글을 되살렸어요 (${saved.text.length}자)`);
 }
 
@@ -930,27 +972,76 @@ function clearStreamSnapshot() {
     streamStartLen = -1;
     streamLen = 0;
     streamChatId = '';
-    if (!restorePending) removeTempOwned(STREAM_KEY); // 복구 보류 중에는 이전 페이지가 남긴 저장분을 지우지 않음
+    removeTempOwned(STREAM_KEY); // 대기·실패 기록은 PENDING_KEY 에 따로 있어 건드리지 않음
 }
 
-// 복구를 시도. 채팅이 아직 안 불러와졌으면 transient(나중에 다시), 그 외 실패는 영구 실패
-function applyStreamRestore(st, saved) {
-    if (!Array.isArray(st?.chat) || !st.chat.length) return { ok: false, transient: true, reason: '채팅이 아직 불러와지지 않았어요' };
-    const curId = st?.getCurrentChatId?.() || '';
-    if (saved.chatId && curId && saved.chatId !== curId) return { ok: false, reason: '저장했을 때와 다른 채팅이 열려 있어요' };
-    const last = st.chat.at(-1);
-    if (!last || !last.is_user) return { ok: false, reason: '마지막 메시지가 내 글이 아니에요 (이미 AI 답변이 있거나, 스와이프·이어쓰기 중이었을 수 있어요)' };
-    const msg = {
-        name: st.name2 || 'AI',
-        is_user: false,
-        is_system: false,
-        send_date: Date.now(),
-        mes: saved.text,
-    };
-    st.chat.push(msg);
-    if (typeof st.addOneMessage === 'function') st.addOneMessage(msg);
-    if (typeof st.saveChatConditional === 'function') st.saveChatConditional();
-    return { ok: true };
+const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// 복구 대기·실패 기록을 PENDING_KEY 로 옮겨 둠 — 새 답변 생성이 STREAM_KEY 를 덮어쓰거나 지워도 영향 없음
+async function parkPending(rec) {
+    if (!rec?.text) return;
+    writeTemp(PENDING_KEY, rec);
+    await removeTempShared(STREAM_KEY);
+}
+
+// 임시·대기 기록 정리 (서버 저장 확인·이미 있음일 때만 호출)
+async function dropPending() {
+    await Promise.all([removeTempShared(PENDING_KEY), removeTempShared(STREAM_KEY)]);
+}
+
+// saveChatConditional 은 실패해도 resolve 하므로 완료 여부만 타임아웃과 함께 기다림 (성공 판단은 서버 재조회로)
+async function waitForSave(st) {
+    if (typeof st?.saveChatConditional !== 'function') return false;
+    let settled = false;
+    const p = Promise.resolve()
+        .then(() => st.saveChatConditional())
+        .then(() => { settled = true; }, () => { settled = true; });
+    await Promise.race([p, waitMs(SAVE_WAIT_MS)]);
+    return settled;
+}
+
+// 서버에 저장된 채팅의 마지막 메시지 읽기 (개인 /api/chats/get, 그룹 /api/chats/group/get)
+async function readServerLastMessage(st) {
+    try {
+        const curId = st?.getCurrentChatId?.() || '';
+        if (!curId) return null;
+        const headers = typeof st.getRequestHeaders === 'function' ? st.getRequestHeaders() : {};
+        let res;
+        if (groupMod?.selected_group) {
+            res = await fetch('/api/chats/group/get', {
+                method: 'POST',
+                cache: 'no-cache',
+                headers,
+                body: JSON.stringify({ id: curId }),
+            });
+        } else {
+            const ch = st.characters?.[st.this_chid];
+            if (!ch) return null;
+            res = await fetch('/api/chats/get', {
+                method: 'POST',
+                cache: 'no-cache',
+                headers,
+                body: JSON.stringify({ ch_name: ch.name, file_name: curId, avatar_url: ch.avatar }),
+            });
+        }
+        if (!res?.ok) return null;
+        const data = await res.json();
+        if (!Array.isArray(data) || !data.length) return null;
+        const first = data[0];
+        const hasHeader = !!first && typeof first === 'object' && Object.prototype.hasOwnProperty.call(first, 'chat_metadata');
+        const msgs = hasHeader ? data.slice(1) : data;
+        return msgs.length ? msgs[msgs.length - 1] : null;
+    } catch { return null; }
+}
+
+// 서버에서 마지막 메시지가 복구한 답변과 같은지 확인 (저장 성공 판단)
+async function verifyStreamSaved(st, text) {
+    for (let i = 0; i < VERIFY_TRIES; i++) {
+        const last = await readServerLastMessage(st);
+        if (last && !last.is_user && last.mes === text) return true;
+        if (i < VERIFY_TRIES - 1) await waitMs(VERIFY_GAP_MS);
+    }
+    return false;
 }
 
 function logStreamRestoreFail(st, saved, reason) {
@@ -960,29 +1051,153 @@ function logStreamRestoreFail(st, saved, reason) {
             `이전 페이지는 답변 생성 중이었나: ${prevBeat ? yesNo(!!prevBeat.gen) : '알 수 없음'}`,
             saved?.text ? `임시저장 글자 수: ${saved.text.length}자` : '임시저장: 없음',
             `현재 채팅 ${Array.isArray(st?.chat) ? st.chat.length : '?'}개`,
+            saved?.text ? '임시 기록은 지우지 않고 대기 키에 남겨 두었어요' : '',
         ]),
     ].join('\n\n'));
 }
 
+// 복구 시도. 채팅이 아직 안 불러와졌으면 pending, 그 외 결과는 status 로 알려줌
+// status: saved(서버 저장 확인) · unconfirmed(저장 확인 안 됨) · already(이미 같은 답변)
+//         · tried(이미 한 번 시도) · other(다른 채팅) · pending(채팅 미로드) · fail(복구 불가)
+async function applyStreamRestore(st, saved) {
+    // 채팅이 아직 불러와지는 중일 수 있어 짧게 대기
+    if (!Array.isArray(st?.chat) || !st.chat.length) {
+        for (let i = 0; i < 20; i++) {
+            if (Array.isArray(st?.chat) && st.chat.length > 0) break;
+            await waitMs(250);
+        }
+    }
+    if (!Array.isArray(st?.chat) || !st.chat.length) return { status: 'pending', waiting: true, reason: '채팅이 아직 불러와지지 않았어요' };
+    const curId = st?.getCurrentChatId?.() || '';
+    if (saved.chatId && curId && saved.chatId !== curId) return { status: 'other', waiting: true, reason: '저장했을 때와 다른 채팅이 열려 있어요' };
+    const last = st.chat.at(-1);
+    // 중복 방지: 마지막 메시지가 이미 같은 복구 답변이면 다시 넣지 않음
+    if (last && !last.is_user && last.mes === saved.text) return { status: 'already' };
+    if (!last || !last.is_user) return { status: 'fail', reason: '마지막 메시지가 내 글이 아니에요 (이미 AI 답변이 있거나, 스와이프·이어쓰기 중이었을 수 있어요)' };
+    if ((saved.tried || 0) >= 1) return { status: 'tried', reason: '이미 한 번 자동 복구를 시도한 기록이에요' };
+
+    // 시도 표시를 먼저 대기 키에 저장 → 도중에 새로고침돼도 같은 기록으로 중복 push 하지 않음
+    await parkPending({ ...saved, tried: 1 });
+
+    const msg = {
+        name: st.name2 || 'AI',
+        is_user: false,
+        is_system: false,
+        send_date: Date.now(),
+        mes: saved.text,
+    };
+    st.chat.push(msg);
+    if (typeof st.addOneMessage === 'function') st.addOneMessage(msg);
+    await waitForSave(st);
+    const ok = await verifyStreamSaved(st, saved.text);
+    return ok ? { status: 'saved' } : { status: 'unconfirmed', reason: '서버 저장을 확인하지 못했어요' };
+}
+
+// 복구 결과를 기록에 남기고 임시 기록을 정리/보존
+async function handleStreamRestore(st, saved, r) {
+    if (r.status === 'saved') {
+        await dropPending();
+        restorePending = false;
+        addLog('info', '출력 복구', `출력 중이던 AI 답변을 되살렸어요 (${saved.text.length}자)`);
+        return;
+    }
+    if (r.status === 'already') {
+        await dropPending();
+        restorePending = false;
+        addLog('info', '출력 복구 정리', `이미 저장된 AI 답변과 같아 다시 넣지 않았어요 (${saved.text.length}자)`);
+        return;
+    }
+    if (r.status === 'unconfirmed') {
+        restorePending = false; // 대기 키에 tried=1 로 남음 — 자동으로 다시 시도하지 않음
+        addLog('warn', '출력 복구 저장 확인 안 됨', [
+            section('결과', ['복구한 답변을 채팅에 넣었지만 서버 저장을 확인하지 못했어요', `사유: ${r.reason || '저장 실패·차단·응답 없음'}`]),
+            section('참고', [
+                `복구 글자 수: ${saved.text.length}자`,
+                '임시 기록은 지우지 않고 대기 키에 남겨 두었어요',
+                '같은 기록의 자동 복구는 다시 시도하지 않아요',
+            ]),
+        ].join('\n\n'));
+        return;
+    }
+    if (r.status === 'tried') {
+        await parkPending(saved);
+        restorePending = false;
+        addLog('warn', '출력 복구 재시도 안 함', [
+            section('결과', ['같은 기록의 자동 복구는 1번만 시도해요', '임시 기록은 지우지 않고 대기 키에 남겨 두었어요']),
+            section('참고', [`임시저장 글자 수: ${saved.text.length}자`]),
+        ].join('\n\n'));
+        return;
+    }
+    // pending(채팅 미로드) · other(다른 채팅) → 기록 보존, 그 채팅이 열리면 다시 시도
+    if (r.status === 'pending' || r.status === 'other') {
+        await parkPending({ ...saved, tried: saved.tried || 0 });
+        restorePending = true;
+        if (r.status === 'pending') {
+            addLog('info', '출력 복구 보류', section('결과', ['채팅이 5초 안에 불러와지지 않아 복구를 미뤘어요', '채팅이 불러와지면 자동으로 다시 시도해요 (유효 기간 안)']));
+        } else {
+            addLog('warn', '출력 복구 보류', section('결과', ['저장했을 때와 다른 채팅이 열려 있어요', '임시 기록은 지우지 않고 대기 키에 남겨 두었어요', '그 채팅을 열면 다시 시도해요 (유효 기간 안)']));
+        }
+        return;
+    }
+    // fail: 복구할 수 없는 상태 (마지막이 AI 답변 등) — 기록은 남기고 다시 자동 시도하지 않게 tried 표시
+    await parkPending({ ...saved, tried: saved.tried || 1 });
+    restorePending = false;
+    logStreamRestoreFail(st, saved, r.reason);
+}
+
 // 보류 중이던 복구를 다시 시도 (채팅이 불러와졌다는 신호가 올 때)
-function retryPendingRestore(st) {
+async function retryPendingRestore(st) {
     if (!restorePending) return;
-    const { saved } = restorePending;
-    if (Date.now() - saved.t > PROTECT_TTL_MS) { restorePending = null; removeTempShared(STREAM_KEY); return; }
-    const r = applyStreamRestore(st, saved);
-    if (r.transient) return; // 아직이면 다음 신호를 기다림
-    restorePending = null;
-    removeTempShared(STREAM_KEY);
-    if (r.ok) addLog('info', '출력 복구', `출력 중이던 AI 답변을 되살렸어요 (${saved.text.length}자, 채팅이 늦게 불러와져 나중에 복구)`);
-    else logStreamRestoreFail(st, saved, r.reason);
+    const { data: saved } = await readTempSafe(PENDING_KEY);
+    if (!saved?.text) { restorePending = false; return; }
+    if (Date.now() - saved.t > PROTECT_TTL_MS) { await removeTempShared(PENDING_KEY); restorePending = false; return; }
+    if ((saved.tried || 0) >= 1) { restorePending = false; return; }
+    await handleStreamRestore(st, saved, await applyStreamRestore(st, saved));
 }
 
 async function restoreStreamIfNeeded(st) {
     if (!getSettings().protect) return;
-    if (!forcedReload) { removeTempShared(STREAM_KEY); return; }
+    const s = getSettings();
+    const kind = restoreKind();
+
+    // 실리태번 자체 새로고침(CODE_FLAG)·원인 미확인: 자동 복구하지 않음. 임시 기록은 지우지 않고 대기 키에 옮겨 둠
+    if (kind === 'other') {
+        const { data } = await readTempSafe(STREAM_KEY);
+        if (data?.text) {
+            await parkPending({ ...data, tried: 1 }); // 자동으로 다시 시도하지 않게 tried 표시
+            addLog('info', '출력 복구 보존', '실리태번 자체 새로고침이거나 원인 미확인 새로고침이라 자동 복구하지 않았어요. 임시 기록은 대기 키에 남겨 두었어요.');
+        }
+        return;
+    }
+    // 꺼 둔 유형의 새로고침이면 자동 복구하지 않고, 예전처럼 그 유형의 라이브 임시저장만 정리
+    if ((kind === 'forced' && !s.protectForced) || (kind === 'manual' && !s.protectManual)) {
+        await removeTempShared(STREAM_KEY);
+        return;
+    }
+
     const { data: saved, blocked } = await readTempSafe(STREAM_KEY);
 
     if (!saved?.text) {
+        // 이번에 남긴 라이브 임시저장은 없어도, 예전에 보류된 대기 기록이 있을 수 있음
+        const { data: pending } = await readTempSafe(PENDING_KEY);
+        if (pending?.text) {
+            // 이미 같은 답변이 채팅(서버) 마지막에 있으면 중복으로 넣지 않고 대기 기록만 정리
+            const lastMsg = Array.isArray(st?.chat) && st.chat.length ? st.chat.at(-1) : null;
+            if (lastMsg && !lastMsg.is_user && lastMsg.mes === pending.text) {
+                await dropPending();
+                addLog('info', '출력 복구 정리', `이미 저장된 AI 답변과 같아 다시 넣지 않았어요 (${pending.text.length}자)`);
+                return;
+            }
+            if ((pending.tried || 0) >= 1) {
+                addLog('warn', '출력 복구 재시도 안 함', [
+                    section('결과', ['같은 기록의 자동 복구는 1번만 시도해요', '임시 기록은 지우지 않고 대기 키에 남겨 두었어요']),
+                    section('참고', [`임시저장 글자 수: ${pending.text.length}자`]),
+                ].join('\n\n'));
+                return;
+            }
+            await handleStreamRestore(st, pending, await applyStreamRestore(st, pending));
+            return;
+        }
         if (blocked) logStreamRestoreFail(st, null, '다른 탭이 열려 있어서 공용 임시저장을 쓰지 않았어요');
         else if (prevBeat?.gen) {
             const age = expiredAge[STREAM_KEY];
@@ -993,22 +1208,7 @@ async function restoreStreamIfNeeded(st) {
         }
         return; // 생성 중이 아니었으면 복구할 게 없는 게 정상이라 기록하지 않음
     }
-
-    // 채팅이 아직 불러와지는 중일 수 있어 짧게 대기
-    for (let i = 0; i < 20; i++) {
-        if (Array.isArray(st?.chat) && st.chat.length > 0) break;
-        await new Promise((r) => setTimeout(r, 250));
-    }
-    const r = applyStreamRestore(st, saved);
-    if (r.transient) {
-        // 일시적인 지연이라 저장분을 지우지 않고, 채팅이 불러와지면(CHAT_CHANGED) 다시 시도
-        restorePending = { saved };
-        addLog('info', '출력 복구 보류', section('결과', ['채팅이 5초 안에 불러와지지 않아 복구를 미뤘어요', '채팅이 불러와지면 자동으로 다시 시도해요 (유효 기간 안)']));
-        return;
-    }
-    removeTempShared(STREAM_KEY);
-    if (r.ok) addLog('info', '출력 복구', `출력 중이던 AI 답변을 되살렸어요 (${saved.text.length}자)`);
-    else logStreamRestoreFail(st, saved, r.reason);
+    await handleStreamRestore(st, saved, await applyStreamRestore(st, saved));
 }
 
 async function initProtect() {
@@ -1034,6 +1234,7 @@ async function initProtect() {
     try {
         const st = await import('../../../../script.js');
         stRef = st;
+        try { groupMod = await import('../../../../scripts/group-chats.js'); } catch { groupMod = null; } // 그룹 채팅은 selected_group 으로 구분
         const { eventSource, event_types } = st;
         if (eventSource && event_types) {
             eventSource.on(event_types.GENERATION_STARTED, (type, _params, dryRun) => {
@@ -1114,6 +1315,18 @@ jQuery(() => {
         getSettings()[key] = this.dataset.val === '1';
         saveSettingsDebounced();
         refreshUI();
+    });
+    // 제목 옆 ? 버튼: 설명(.rf-hint)을 제목 바로 아래에 펼치고 다시 누르면 접음 (팝업 없음)
+    $root.on('click', '.rf-help', function (e) {
+        e.stopPropagation();
+        const open = this.getAttribute('aria-expanded') === 'true';
+        this.setAttribute('aria-expanded', String(!open));
+        $(this).closest('.rf-block').find('.rf-hint').toggleClass('rf-show', !open);
+    });
+    // 입력·출력 복구 아래 체크박스 (강제 새로고침 / 직접 새로고침)
+    $root.on('change', '.rf-checks input[type="checkbox"]', function () {
+        getSettings()[this.dataset.key] = !!this.checked;
+        saveSettingsDebounced();
     });
     $root.on('click', '.rf-tab', function () {
         activeTab = this.dataset.tab;

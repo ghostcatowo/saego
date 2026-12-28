@@ -1,4 +1,4 @@
-/* 새로고침 (refresh_button) — CSS 버전: v1.9.30
+/* 새로고침 (refresh_button) — CSS 버전: v1.9.31
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것! (index.js 의 버전과 같은 숫자로)
  *
  * 주의: .inline-drawer-content 의 display는 건드리지 않는다. (접기/펼치기는 SillyTavern이 제어)
@@ -153,17 +153,94 @@
 .rf-settings .rf-block.rf-dim { opacity: 0.4; }
 
 .rf-settings .rf-title {
+    display: flex;
+    align-items: center;
+    gap: 2px;
     font-size: 0.95em;
     font-weight: 600;
 }
 
+/* 제목 옆 ? 버튼: 누르면 설명을 펼치고 다시 누르면 접음 */
+.rf-settings .rf-help {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--SmartThemeBodyColor);
+    font: inherit;
+    opacity: 0.55;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: opacity 0.15s, color 0.15s, background 0.15s;
+}
+
+.rf-settings .rf-help i {
+    margin: 0;
+    line-height: 1;
+    pointer-events: none;
+}
+
+.rf-settings .rf-help[aria-expanded="true"] {
+    opacity: 1;
+    color: var(--rf-accent);
+    background: var(--rf-fill-strong);
+}
+
+@media (hover: hover) {
+    .rf-settings .rf-help:hover { opacity: 1; }
+}
+
+.rf-settings .rf-help:focus-visible {
+    outline: 2px solid var(--rf-accent);
+    outline-offset: 2px;
+}
+
 .rf-settings .rf-hint {
-    margin: 2px 0 8px;
+    display: none;
+    margin: 4px 0 8px;
     font-size: 0.78em;
     line-height: 1.45;
     opacity: 0.65;
     word-break: keep-all;
 }
+
+.rf-settings .rf-hint.rf-show { display: block; }
+
+/* 입력·출력 복구 아래 체크박스 2개 */
+.rf-settings .rf-checks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin: -2px 0 8px 2px;
+    font-size: 0.85em;
+}
+
+.rf-settings .rf-checks.rf-dim { opacity: 0.4; }
+
+.rf-settings .rf-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.rf-settings .rf-checks.rf-dim .rf-check { cursor: not-allowed; }
+
+.rf-settings .rf-check input[type="checkbox"] {
+    margin: 0;
+    width: 16px;
+    height: 16px;
+    accent-color: var(--rf-accent);
+}
+
+.rf-settings .rf-check input[type="checkbox"]:disabled { cursor: not-allowed; }
 
 .rf-settings .rf-legend {
     margin: 10px 0 2px;
