@@ -764,7 +764,7 @@ function buildSettingsHtml() {
                     ${segBlock('guard', '새로고침 방지',
                         '백그라운드 강제 새로고침을 줄여줘요.')}
                     ${segBlock('protect', '입력·출력 복구',
-                        '강제 새로고침(백그라운드 강제 종료·탭 폐기)과 직접 새로고침(버튼·브라우저 새로고침)을 각각 켜고 끌 수 있어요.<br>복구한 답변은 서버에 저장된 것을 확인한 뒤에만 임시 기록을 지우고, 같은 기록의 자동 복구는 1번만 시도해요.<br>실리태번 자체 새로고침·원인 미확인 새로고침은 자동 복구하지 않고 임시 기록도 지우지 않아요.<br>출력 복구는 스트리밍을 켠 경우에만 돼요. 임시저장은 24시간 동안만 보관해요.')}
+                        '새로고침 시 쓰던 입력창 글과<br>스트리밍으로 생성되던 출력을 끊긴 지점까지 복구해요.<br>임시저장은 24시간 동안만 보관해요.<br><br>강제 새로고침 = 앱 전환·백그라운드에서 혼자 다시 켜진 경우<br>직접 새로고침 = 새고 버튼·브라우저 새로고침을 누른 경우')}
                     <div class="rf-checks" data-for="protect">
                         <label class="rf-check"><input type="checkbox" data-key="protectForced"><span>강제 새로고침</span></label>
                         <label class="rf-check"><input type="checkbox" data-key="protectManual"><span>직접 새로고침</span></label>
