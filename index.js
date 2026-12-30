@@ -1,6 +1,6 @@
 /**
  * 새로고침 (refresh_button)
- * 코드 버전: v1.9.32
+ * 코드 버전: v1.9.33
  *
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것!
  *   - style.css 맨 위 버전, 아래 VERSION 도 같은 숫자로 같이 올리기
@@ -9,7 +9,7 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const VERSION = 'v1.9.32';
+const VERSION = 'v1.9.33';
 const MODULE = 'refresh_button';
 const SELF_PATH = (() => {
     try { return new URL('.', import.meta.url).pathname; } catch { return ''; }
@@ -101,6 +101,20 @@ function getSettings() {
 const pad = (n) => String(n).padStart(2, '0');
 const clip = (str, n) => (str.length > n ? `${str.slice(0, n)}…` : str);
 const scrub = (str) => String(str).split(location.origin).join(''); // 접속 주소(IP·도메인)는 기록에서 뺌
+// 기록 값 하나를 저장용으로 정리 (주소 제거 + 길이 제한)
+const cleanDetail = (v) => clip(scrub(v === undefined || v === null ? '' : String(v)), DETAIL_MAX);
+// [항목, 값] 줄 목록을 저장용으로 정리
+const cleanRows = (rows) => (rows || []).map(([k, v]) => [scrub(String(k)), cleanDetail(v)]);
+// 메모 두 개를 겹치지 않게 합침 (이미 들어 있는 메모는 다시 붙이지 않음)
+function mergeNote(cur, add) {
+    const a = String(cur || '').trim();
+    const b = String(add || '').trim();
+    if (!b) return a;
+    if (!a) return b;
+    if (a.includes(b)) return a;
+    if (b.includes(a)) return b;
+    return `${a} / ${b}`;
+}
 
 function fmtTime(ts) {
     const d = new Date(ts);
@@ -113,10 +127,53 @@ function fmtShortTime(ts) {
     return `${String(d.getFullYear()).slice(-2)}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-// 펼친 상세·복사에 쓰는 한 건의 글: 맨 첫 줄은 언제나 사유, 그 아래에 상세(있을 때만, 빈 줄로 구분)
+// 기록 틀을 통일: 칸 이름은 ▸ 결과 / ▸ 진단 / ▸ 직전 상태 / ▸ 환경, 빈 값은 '해당 없음'
+const NA = '해당 없음';
+const SECTIONS = [['result', '결과'], ['diag', '진단'], ['prev', '직전 상태'], ['env', '환경']];
+const LEVEL_RANK = { info: 1, ok: 1, warn: 2, fail: 3, error: 3 };
+let logSeq = 0;
+let loadLogId = null;   // 이번 새로고침(페이지 로드) 1건의 기록 id — 입력·출력 복구 결과는 이 기록 안에 합침
+let loadLogIsFallback = false; // 새로고침 기록 없이 복구만으로 먼저 만들어진 기록인지 (뒤에 새로고침 기록이 오면 새 기록 대신 이 기록을 승격)
+
+const newLogId = () => `${Date.now().toString(36)}-${(++logSeq).toString(36)}`;
+const valText = (v) => (v === undefined || v === null || String(v).trim() === '' ? NA : String(v));
+
+// 펼친 상세·복사에 쓰는 한 건의 글. v:2 기록은 고펜과 같은 틀, 옛 기록(detail 문자열)은 기호만 바꿔 보여줌
 function formatLogEntry(item) {
-    const head = `[${TAGS[item.type] || '오류'}] ${item.text}${item.n > 1 ? ` (×${item.n})` : ''} (${fmtTime(item.t)})`;
-    return item.detail ? `${head}\n\n${item.detail}` : head;
+    const head = `[${TAGS[item.type] || '오류'}] ${item.text}${item.n > 1 ? ` (×${item.n})` : ''} (${fmtShortTime(item.t)})`;
+    if (item.v !== 2) {
+        const body = formatLegacyBody(item.detail);
+        return body ? `${head}\n\n${body}` : head;
+    }
+    const out = [head];
+    if (item.note) out.push(`※ ${item.note}`);
+    for (const [key, name] of SECTIONS) {
+        const rows = item.sec?.[key];
+        if (!Array.isArray(rows) || !rows.length) continue;
+        out.push('', `▸ ${name}`);
+        for (const [label, value] of rows) out.push(`- ${label}: ${valText(value)}`);
+    }
+    return out.join('\n');
+}
+
+// v1.9.32 이하 기록: detail 문자열 안의 '■ 제목' → '▸ 제목', 앞 공백 줄 → '- 줄' 로 바꿔 보여줌 (undefined·오류 없이)
+function formatLegacyBody(detail) {
+    const d = String(detail || '');
+    if (!d.trim()) return '';
+    if (d.includes('■ ')) {
+        return d.split(/\n{2,}/).map((block) => {
+            const out = [];
+            for (const line of block.split('\n')) {
+                const m = line.match(/^\s*■\s*(.+)$/);
+                if (m) { out.push(`▸ ${m[1].trim()}`); continue; }
+                const t = line.replace(/^\s+/, '');
+                if (!t) continue;
+                out.push(t.startsWith('- ') ? t : `- ${t}`);
+            }
+            return out.join('\n');
+        }).filter(Boolean).join('\n\n');
+    }
+    return `▸ 결과\n${d.split('\n').map((l) => `- ${l.replace(/^\s+/, '')}`).join('\n')}`;
 }
 
 function fmtDur(ms) {
@@ -127,21 +184,115 @@ function fmtDur(ms) {
     return `${Math.floor(min / 60)}시간 ${min % 60}분`;
 }
 
-function addLog(type, text, detail = '') {
+// 기록 한 건 저장. v:2 구조(제목·※메모·▸칸들)로 쌓고, 같은 기록이 5초 안에 또 오면(merge) ×N 으로 묶음
+function pushLogRecord({ type, text, note = '', result = [], diag = [], prev = [], env = [], merge = false }) {
     const s = getSettings();
     const now = Date.now();
-    text = scrub(text);
-    const d = clip(scrub(detail || ''), DETAIL_MAX);
+    const sec = {};
+    for (const [key, rows] of [['result', result], ['diag', diag], ['prev', prev], ['env', env]]) {
+        sec[key] = cleanRows(rows);
+    }
+    const rec = { v: 2, id: newLogId(), t: now, type, text: scrub(text), note: scrub(note || ''), sec, n: 1 };
+    let out = rec;
     const top = s.log[0];
-    if (top && top.type === type && top.text === text && (top.detail || '') === d && now - top.t < 5000) {
-        top.n = (top.n || 1) + 1; // 같은 일이 연달아 생기면 ×N 으로 묶기
+    if (merge && top && top.v === 2 && top.type === type && top.text === rec.text && top.note === rec.note
+        && JSON.stringify(top.sec) === JSON.stringify(rec.sec) && now - top.t < 5000) {
+        top.n = (top.n || 1) + 1;
         top.t = now;
+        out = top;
     } else {
-        s.log.unshift({ t: now, type, text, detail: d, n: 1 });
+        s.log.unshift(rec);
         trimLog(s.log);
     }
     saveSettingsDebounced();
     renderLog();
+    return out;
+}
+
+function addLog(type, text, opts = {}) {
+    return pushLogRecord({ type, text, ...opts, merge: true });
+}
+
+// 새로고침 1건 기록을 만들고 이번 페이지 로드의 기록 id 로 기억 (뒤에 오는 복구 결과가 여기에 합쳐짐)
+// 이번 로드에서 복구 기록이 먼저 만들어졌으면(예: 비동기 확인 전에 입력창 복구가 끝남) 새 기록을 쌓지 않고 그 기록을 새로고침 기록으로 승격
+function startLoadLog(type, text, opts = {}) {
+    const prev = loadLogIsFallback ? findLogById(loadLogId) : null;
+    if (prev) {
+        upgradeLoadLog(prev, type, text, opts);
+        loadLogIsFallback = false;
+        return prev;
+    }
+    const rec = pushLogRecord({ type, text, note: opts.note || '', result: opts.result || [], diag: opts.diag || [], prev: opts.prev || [], env: opts.env || [] });
+    loadLogId = rec.id;
+    loadLogIsFallback = false;
+    return rec;
+}
+
+// 복구만으로 먼저 만들어진 기록을 새로고침 기록으로 승격:
+// 제목·메모·진단·직전 상태·환경은 새 내용으로 바꾸고, 이미 합쳐진 복구 결과 줄(입력창 복구·출력 복구·사유 등)은 그대로 유지, 등급은 높은 쪽 유지
+function upgradeLoadLog(rec, type, text, opts = {}) {
+    if (!rec.sec) rec.sec = { result: [], diag: [], prev: [], env: [] };
+    const oldResult = Array.isArray(rec.sec.result) ? rec.sec.result : [];
+    const result = [];
+    const used = new Set();
+    for (const [k, v] of cleanRows(opts.result || [])) {
+        const hit = oldResult.find((r) => r[0] === k);
+        const oldVal = hit ? String(hit[1] === undefined || hit[1] === null ? '' : hit[1]) : '';
+        result.push([k, oldVal !== '' ? oldVal : v]);
+        used.add(k);
+    }
+    for (const [k, v] of oldResult) if (!used.has(k)) result.push([k, v]);
+    rec.sec.result = result;
+    rec.sec.diag = cleanRows(opts.diag || []);
+    rec.sec.prev = cleanRows(opts.prev || []);
+    rec.sec.env = cleanRows(opts.env || []);
+    rec.text = scrub(text);
+    rec.note = mergeNote(rec.note, scrub(opts.note || ''));
+    if ((LEVEL_RANK[type] || 0) > (LEVEL_RANK[rec.type] || 0)) rec.type = type;
+    saveSettingsDebounced();
+    renderLog();
+    return rec;
+}
+
+function findLogById(id) {
+    return id ? getSettings().log.find((x) => x.id === id) || null : null;
+}
+
+function setRow(rows, key, value) {
+    const hit = rows.find((r) => r[0] === key);
+    if (hit) hit[1] = value; else rows.push([key, value]);
+}
+
+// 이번 새로고침 기록(loadLogId)에 복구 결과를 합쳐 넣음. 등급은 올리기만 함 (fail→warn/info 로 내리지 않음)
+function mergeRecovery(patch) {
+    const rec = findLogById(loadLogId);
+    if (!rec) {
+        const r = addRecoveryRecord(patch);
+        loadLogId = r.id; // 이번 로드에 새로고침 기록이 없었으면 복구 기록 1건에 다음 복구도 합침
+        loadLogIsFallback = true; // 뒤에 새로고침 기록이 오면 이 기록을 승격해 합침
+        return r;
+    }
+    if (!rec.sec) rec.sec = { result: [], diag: [], prev: [], env: [] };
+    if (patch.draft !== undefined) setRow(rec.sec.result, '입력창 복구', cleanDetail(patch.draft));
+    if (patch.output !== undefined) setRow(rec.sec.result, '출력 복구', cleanDetail(patch.output));
+    for (const [k, v] of cleanRows(patch.rows)) setRow(rec.sec.result, k, v);
+    const cleanNote = scrub(patch.note || '');
+    if (cleanNote.trim()) rec.note = mergeNote(rec.note, cleanNote);
+    if ((LEVEL_RANK[patch.level] || 0) > (LEVEL_RANK[rec.type] || 0)) rec.type = patch.level === 'fail' ? 'fail' : (patch.level === 'warn' ? 'warn' : rec.type);
+    saveSettingsDebounced();
+    renderLog();
+    return rec;
+}
+
+// 새로고침 기록과 별개로 남기는 복구 기록 1건 (예: 다른 채팅에 보류해 둔 복구를 나중에 그 채팅을 열어 완료)
+function addRecoveryRecord(patch) {
+    const result = [];
+    if (patch.context) result.push(['분류', patch.context]);
+    if (patch.draft !== undefined) result.push(['입력창 복구', patch.draft]);
+    if (patch.output !== undefined) result.push(['출력 복구', patch.output]);
+    for (const [k, v] of patch.rows || []) result.push([k, v]);
+    const type = patch.level === 'warn' ? 'warn' : patch.level === 'fail' ? 'fail' : 'info';
+    return pushLogRecord({ type, text: patch.title || '복구', note: patch.note || '', result, env: [['확장', VERSION]] });
 }
 
 // 오류 기록에 주소·폴더 경로(서버 IP, 확장 폴더 이름 등)가 남지 않게 파일 이름과 줄 번호만 남김
@@ -152,7 +303,7 @@ function stripPaths(text) {
 function logErr(label, err) {
     const msg = stripPaths(err?.message || err);
     const stack = stripPaths(String(err?.stack || '').split('\n').slice(0, 6).join('\n'));
-    addLog('error', label, [msg, stack].filter(Boolean).join('\n'));
+    addLog('error', label, { result: [['내용', msg]], diag: [['스택', stack]] });
 }
 
 // 이 확장에서 난 오류만 기록 (다른 확장의 오류까지 쌓이지 않게)
@@ -166,7 +317,10 @@ function captureOwnErrors() {
         try {
             const stack = String(e.error?.stack || '');
             if (!isOwnSource(e.filename) && !isOwnSource(stack)) return;
-            addLog('error', '확장 오류', stripPaths(`${e.message}\n${e.filename}:${e.lineno}:${e.colno}\n${stack.split('\n').slice(0, 6).join('\n')}`));
+            addLog('error', '확장 오류', {
+                result: [['내용', e.message], ['위치', `${stripPaths(e.filename || '')}:${e.lineno}:${e.colno}`]],
+                diag: [['스택', stripPaths(stack.split('\n').slice(0, 6).join('\n'))]],
+            });
         } catch { /* 무시 */ }
     });
     window.addEventListener('unhandledrejection', (e) => {
@@ -174,7 +328,10 @@ function captureOwnErrors() {
             const r = e.reason;
             const stack = String(r?.stack || '');
             if (!isOwnSource(stack)) return;
-            addLog('error', '처리 안 된 오류', stripPaths(`${r?.message || r}\n${stack.split('\n').slice(0, 6).join('\n')}`));
+            addLog('error', '처리 안 된 오류', {
+                result: [['내용', r?.message || r]],
+                diag: [['스택', stripPaths(stack.split('\n').slice(0, 6).join('\n'))]],
+            });
         } catch { /* 무시 */ }
     });
 }
@@ -199,10 +356,10 @@ function renderLog() {
     s.log.forEach((item, i) => {
         const det = document.createElement('details');
         det.className = `rf-log rf-log-${item.type}`;
-        det.dataset.k = `${item.t}:${item.type}:${item.text}`;
+        det.dataset.k = item.id || `${item.t}:${item.type}:${item.text}`;
         if (opened.has(det.dataset.k)) det.open = true;
 
-        // 제목은 한 줄: [사유 태그] 시간 (×N) — 고펜 기록 제목과 같은 모양
+        // 접힌 한 줄은 고펜 기록과 같게: [등급] YY/MM/DD HH:mm (제목은 펼치면 첫 줄에 보임)
         const sum = document.createElement('summary');
         sum.textContent = `[${TAGS[item.type] || '오류'}] ${fmtShortTime(item.t)}${item.n > 1 ? ` (×${item.n})` : ''}`;
 
@@ -250,28 +407,13 @@ function browserInfo() {
     return `${name} ${v}${eng}${os ? ` / ${os}` : ''}`;
 }
 
-// indices 를 주면 그 기록만, 안 주면 전체
+// indices 를 주면 그 기록만, 안 주면 전체. 화면(<pre>)에 보이는 글과 같은 글로 복사함
 function buildLogText(indices) {
     const s = getSettings();
-    const standalone = window.matchMedia?.('(display-mode: standalone)')?.matches || navigator.standalone === true;
-    const yn = (v) => (v ? 'O' : 'X');
-    const head = [
-        `[새로고침 확장 ${VERSION}] 로그 복사 시각 ${fmtTime(Date.now())}`,
-        `브라우저: ${browserInfo()}`,
-        `지원: 탐색API ${yn(window.navigation)} / WebLock ${yn(navigator.locks)} / 보안연결 ${yn(window.isSecureContext)} / 설치앱모드 ${yn(standalone)}`,
-        `설정: 방지 ${s.guard ? '켜짐' : '꺼짐'} / 새로고침 기능 ${s.enabled ? '켜짐' : '꺼짐'} / 복구 ${s.protect ? `켜짐 (강제 새로고침 ${onOff(s.protectForced)} · 직접 새로고침 ${onOff(s.protectManual)})` : '꺼짐'}`,
-    ];
     const picked = indices ? indices.filter((i) => s.log[i]) : s.log.map((_, i) => i);
-    const body = picked.length
-        ? picked.map((i) => {
-            const [head, ...rest] = formatLogEntry(s.log[i]).split('\n'); // 첫 줄은 사유, 그 아래 상세
-            return [`${i + 1}. ${head}`, ...rest].join('\n');
-        }).join('\n\n')
-        : '(기록 없음)';
-    const title = indices
-        ? `기록 ${picked.map((i) => i + 1).join(', ')}번 (전체 ${s.log.length}개 중)`
-        : `기록 ${s.log.length}개 (위가 최신)`;
-    return `${head.join('\n')}\n\n${title}\n\n${body}`;
+    const body = picked.length ? picked.map((i) => formatLogEntry(s.log[i])).join('\n\n') : '(기록 없음)';
+    if (indices && picked.length === 1) return body; // 한 건 복사: 펼친 글 그대로
+    return `[새로고침 확장 ${VERSION}] 기록 ${picked.length}건${indices ? '' : ' (위가 최신)'}\n\n${body}`;
 }
 
 function fallbackCopy(text) {
@@ -537,10 +679,13 @@ function startHeartbeat() {
         if (frozenMs > freezeMaxMs) freezeMaxMs = frozenMs;
         // 오래(5분 이상) 동결됐다가 새로고침 없이 돌아온 경우만 남김 (참고 기록은 최신 2건만 유지)
         if (getSettings().guard && lastFreezeAt && frozenMs >= FREEZE_LOG_MIN_MS) {
-            addLog('info', '동결 후 복귀', [
-                section('결과', [`동결 시간: 약 ${fmtDur(frozenMs)} (새로고침 없이 복귀)`]),
-                section('이 페이지 누적', [`동결 ${freezeCount}회 / 최장 ${fmtDur(freezeMaxMs)}`, `페이지 생존 시간: ${fmtDur(Date.now() - PAGE_START)}`]),
-            ].join('\n\n'));
+            addLog('info', '동결 후 복귀', {
+                result: [['동결 시간', `약 ${fmtDur(frozenMs)} (새로고침 없이 복귀)`]],
+                diag: [
+                    ['동결 횟수 / 최장', `${freezeCount}회 / ${fmtDur(freezeMaxMs)}`],
+                    ['페이지 생존 시간', fmtDur(Date.now() - PAGE_START)],
+                ],
+            });
         }
         lastFreezeAt = 0;
         beat('resume');
@@ -552,10 +697,6 @@ function startHeartbeat() {
 
 const yesNo = (v) => (v ? '예' : '아니오');
 const onOff = (v) => (v ? '켜짐' : '꺼짐');
-
-function section(title, lines) {
-    return `■ ${title}\n${lines.filter(Boolean).map((l) => ` ${l}`).join('\n')}`;
-}
 
 function cfgCode(s) {
     return `${s.guard ? 1 : 0}${s.protect ? 1 : 0}${s.protectForced ? 1 : 0}${s.protectManual ? 1 : 0}${s.enabled ? 1 : 0}`;
@@ -577,66 +718,68 @@ function recentErrors(prevT) {
         .map((x) => `${fmtTime(x.t).slice(11)} ${clip(String(x.text), 40)}`);
 }
 
+// 직전 상태 칸: [항목, 값] 줄 목록
 function prevLines(prev, now) {
-    if (!prev) return ['이전 페이지 신호 없음 (이 탭에서 처음 열렸거나 저장소가 비었어요)'];
-    const lines = [
-        `마지막 신호: ${fmtDur(now - prev.t)} 전 (${prev.why}, 화면 ${prev.vis === 'hidden' ? '숨김' : '보임'})`,
+    if (!prev) return [['마지막 신호', '없음 (이 탭에서 처음 열렸거나 저장소가 비었어요)']];
+    const rows = [
+        ['마지막 신호', `${fmtDur(now - prev.t)} 전 (${prev.why}, 화면 ${prev.vis === 'hidden' ? '숨김' : '보임'})`],
     ];
-    if (prev.born) lines.push(`페이지 생존 시간: ${fmtDur(prev.t - prev.born)} (마지막 신호 기준)`);
-    if (prev.vis === 'hidden' && prev.hiddenAt) lines.push(`화면이 숨겨진 뒤 경과: ${fmtDur(now - prev.hiddenAt)}`);
-    if (prev.freezeAt) lines.push(`마지막 동결(freeze): ${fmtDur(now - prev.freezeAt)} 전`);
-    if (typeof prev.fc === 'number') lines.push(`동결 횟수 / 최장: ${prev.fc}회 / ${prev.fmax ? fmtDur(prev.fmax) : '없음'}`);
-    lines.push(`닫히는 신호(pagehide): ${prev.unl ? `있음 (${prev.unl})` : '없음'}`);
+    if (prev.born) rows.push(['페이지 생존 시간', `${fmtDur(prev.t - prev.born)} (마지막 신호 기준)`]);
+    if (prev.vis === 'hidden' && prev.hiddenAt) rows.push(['화면이 숨겨진 뒤 경과', fmtDur(now - prev.hiddenAt)]);
+    if (prev.freezeAt) rows.push(['마지막 동결(freeze)', `${fmtDur(now - prev.freezeAt)} 전`]);
+    if (typeof prev.fc === 'number') rows.push(['동결 횟수 / 최장', `${prev.fc}회 / ${prev.fmax ? fmtDur(prev.fmax) : '없음'}`]);
+    rows.push(['닫히는 신호(pagehide)', prev.unl ? `있음 (${prev.unl})` : '없음']);
     if (typeof prev.gen === 'boolean') {
         const prog = prev.tok === false ? '예 (받은 글자 없음 — 스트리밍이 꺼져 있거나 첫 글자 전)' : `예 (약 ${prev.genLen || 0}자 진행)`;
-        lines.push(`답변 생성 중이었나: ${prev.gen ? prog : '아니오'}`);
+        rows.push(['답변 생성 중이었나', prev.gen ? prog : '아니오']);
     }
     const load = [];
     if (prev.heap != null) load.push(`JS 힙 ${prev.heap}MB / 한도 ${prev.heapMax}MB`);
     if (prev.dom != null) load.push(`화면 요소 ${prev.dom}개`);
     if (prev.chat != null) load.push(`채팅 ${prev.chat}개`);
-    lines.push(`부하: ${load.length ? load.join(' / ') : '측정값 없음'}`);
+    rows.push(['부하', load.length ? load.join(' / ') : '측정값 없음']);
     const errs = recentErrors(prev.t);
-    lines.push(`직전 5분 오류: ${errs.length ? errs.join(' | ') : '없음'}`);
-    return lines;
+    rows.push(['직전 5분 오류', errs.length ? errs.join(' | ') : '없음']);
+    return rows;
 }
 
+// 환경 칸: [항목, 값] 줄 목록
 function envLines(type, discarded, hadSession, prev) {
     const s = getSettings();
     const standalone = window.matchMedia?.('(display-mode: standalone)')?.matches || navigator.standalone === true;
     const cur = `방지 ${onOff(s.guard)} / 복구 ${onOff(s.protect)} (강제 새로고침 ${onOff(s.protectForced)}·직접 새로고침 ${onOff(s.protectManual)}) / 새로고침 기능 ${onOff(s.enabled)}`;
-    const lines = [
-        `브라우저: ${browserInfo()}`,
-        `실행 방식: ${standalone ? '설치앱(PWA)' : '브라우저 탭'} / 기기 메모리 ${navigator.deviceMemory ? `약 ${navigator.deviceMemory}GB` : '확인 불가'} / 코어 ${navigator.hardwareConcurrency || '?'}개`,
-        `이번 로드: ${type} / 폐기 ${yesNo(discarded)} / 세션 저장소 ${hadSession ? '있음' : '비어 있음'}`,
-        `이전 설정: ${cfgText(prev?.cfg)}${prev && prev.cfg && prev.cfg !== cfgCode(s) ? ' (현재와 다름)' : ''}`,
-        `현재 설정: ${cur}`,
+    const rows = [
+        ['브라우저', browserInfo()],
+        ['실행 방식', `${standalone ? '설치앱(PWA)' : '브라우저 탭'} / 기기 메모리 ${navigator.deviceMemory ? `약 ${navigator.deviceMemory}GB` : '확인 불가'} / 코어 ${navigator.hardwareConcurrency || '?'}개`],
+        ['이번 로드', `${type} / 폐기 ${yesNo(discarded)} / 세션 저장소 ${hadSession ? '있음' : '비어 있음'}`],
+        ['이전 설정', `${cfgText(prev?.cfg)}${prev && prev.cfg && prev.cfg !== cfgCode(s) ? ' (현재와 다름)' : ''}`],
+        ['현재 설정', cur],
     ];
-    if (prev && typeof prev.lock === 'boolean') lines.push(`이전 Web Lock: ${prev.lock ? '쥐고 있었음' : '없었음'}`);
-    lines.push(`확장 ${VERSION}`);
-    return lines;
+    if (prev && typeof prev.lock === 'boolean') rows.push(['이전 Web Lock', prev.lock ? '쥐고 있었음' : '없었음']);
+    rows.push(['확장', VERSION]);
+    return rows;
 }
 
+// 새로고침 1건 기록의 본문 (▸ 결과 / ▸ 진단 / ▸ 직전 상태 / ▸ 환경)
 function buildReport({ kind, facts, guess, prev, now, type, discarded, hadSession }) {
-    const s = getSettings();
-    return [
-        section('결과', [
-            `분류: ${kind}`,
-            `입력·출력 복구: ${s.protect
-                ? `켜짐 (강제 새로고침 ${onOff(s.protectForced)} · 직접 새로고침 ${onOff(s.protectManual)}) — 결과는 별도 기록: 입력창 복구 / 출력 복구`
-                : '꺼짐'}`,
-        ]),
-        section('진단', [
-            `확인된 사실: ${facts.join(' / ')}`,
-            `추정 (확정 아님): ${guess}`,
-        ]),
-        section('직전 상태', prevLines(prev, now)),
-        section('설정·환경', envLines(type, discarded, hadSession, prev)),
-    ].join('\n\n');
+    return {
+        result: [
+            ['분류', kind],
+            ['입력창 복구', ''],
+            ['출력 복구', ''],
+        ],
+        diag: [
+            ['확인된 사실', facts.join(' / ')],
+            ['추정 (확정 아님)', guess],
+        ],
+        prev: prevLines(prev, now),
+        env: envLines(type, discarded, hadSession, prev),
+    };
 }
 
 // 페이지가 열린 이유를 확인해서 기록 (startHeartbeat 보다 먼저 불러야 함)
 // 빨강(오류) = 사용자가 안 했는데 탭이 종료·폐기된 경우 / 노랑(경고) = 새로고침·앱 재실행 (직접 한 것 포함)
+// 여기서 만든 기록 1건(loadLogId)이 이번 새로고침의 유일한 기록이고, 입력·출력 복구 결과가 이 안에 합쳐짐
 function checkLoadReason() {
     const prevSession = readAlive();
     const prevLS = readAliveLS();
@@ -667,20 +810,33 @@ function checkLoadReason() {
     const coldKill = !hadSession;                  // PWA 완전 종료 후 재실행 등으로 sessionStorage 비어 있음
     prevBeat = prevSession || prevLS;
     if (discarded || abrupt || coldKill) forcedReload = true;
+    const env = envLines(type, discarded, hadSession, prevSession);
+    const rest = [['입력창 복구', ''], ['출력 복구', '']];
 
     // 15초 안에 한 것만 '직접'으로 인정 (FLAG·USER_FLAG 가 있을 때만 — 코드가 한 새로고침은 제외)
     if (manualAt && now - manualAt < 15000) {
         directReload = true;
-        addLog('warn', '직접 새로고침', '경로: 확장 새로고침 버튼');
+        startLoadLog('warn', '직접 새로고침', {
+            note: '오류 아님. 확장 새로고침 버튼으로 직접 새로고침했어요.',
+            result: [['분류', '직접 새로고침'], ['경로', '확장 새로고침 버튼'], ...rest],
+            env,
+        });
         return;
     }
     if (userAt && now - userAt < 15000) {
         directReload = true;
-        addLog('warn', '직접 새로고침', '경로: 당겨서·F5 등 브라우저 새로고침');
+        startLoadLog('warn', '직접 새로고침', {
+            note: '오류 아님. 당겨서 새로고침·F5 등 브라우저 새로고침을 직접 했어요.',
+            result: [['분류', '직접 새로고침'], ['경로', '당겨서·F5 등 브라우저 새로고침'], ...rest],
+            env,
+        });
         return;
     }
     if (codeInfo && now - codeInfo.t < 15000) {
-        addLog('info', '코드 새로고침', '실리태번 또는 다른 확장이 실행한 새로고침');
+        startLoadLog('info', '코드 새로고침', {
+            result: [['분류', '코드 새로고침'], ['원인', '실리태번 또는 다른 확장이 실행한 새로고침'], ...rest],
+            env,
+        });
         return;
     }
 
@@ -706,25 +862,28 @@ function checkLoadReason() {
             `닫히는 신호 ${prev?.unl ? '있음' : '없음'}`,
             prev ? `마지막 화면 ${prev.vis === 'hidden' ? '숨김' : '보임'}` : '이전 신호 없음',
         ];
-        addLog('fail', '백그라운드 탭 종료', buildReport({ ...base, kind, facts, guess, prev }));
+        startLoadLog('fail', '백그라운드 탭 종료', buildReport({ ...base, kind, facts, guess, prev }));
         return;
     }
 
     // 정상적으로 닫히고 다시 열렸다면 직접 한 새로고침일 수 있어서 오류로 치지 않음
     if (type === 'reload') {
-        addLog('warn', '원인 미확인 새로고침', buildReport({
-            ...base,
-            kind: '새로고침 (직접 한 것인지 구분 불가)',
-            facts: [
-                '로드 방식 reload',
-                `닫히는 신호 ${prevSession?.unl ? '있음' : '없음'}`,
-                navSeen
-                    ? `이전 페이지가 받은 이동 이벤트: ${navSeen.type} / 사용자 조작 ${yesNo(navSeen.user)} / ${fmtDur(now - navSeen.t)} 전`
-                    : '이전 페이지가 받은 이동 이벤트 없음 (브라우저·시스템이 직접 새로고침했을 수 있어요)',
-            ],
-            guess: '직접 실행 여부 확인 불가',
-            prev: prevSession,
-        }));
+        startLoadLog('warn', '원인 미확인 새로고침', {
+            note: '오류 아님. 누가 새로고침했는지(직접 한 것인지) 구분하지 못했어요.',
+            ...buildReport({
+                ...base,
+                kind: '새로고침 (직접 한 것인지 구분 불가)',
+                facts: [
+                    '로드 방식 reload',
+                    `닫히는 신호 ${prevSession?.unl ? '있음' : '없음'}`,
+                    navSeen
+                        ? `이전 페이지가 받은 이동 이벤트: ${navSeen.type} / 사용자 조작 ${yesNo(navSeen.user)} / ${fmtDur(now - navSeen.t)} 전`
+                        : '이전 페이지가 받은 이동 이벤트 없음 (브라우저·시스템이 직접 새로고침했을 수 있어요)',
+                ],
+                guess: '직접 실행 여부 확인 불가',
+                prev: prevSession,
+            }),
+        });
         return;
     }
 
@@ -733,13 +892,16 @@ function checkLoadReason() {
     if (coldKill && prevLS && !prevLS.unl && now - prevLS.t < 6 * 60 * 60 * 1000) {
         hasOtherTabLock().then((other) => {
             if (other) return; // 다른 탭이 살아 있으면 그냥 새 탭을 연 것
-            addLog('warn', '앱 재실행 (이전 종료 원인 불명)', buildReport({
-                ...base,
-                kind: '앱(PWA) 재실행 — 이전 페이지가 닫히는 신호 없이 사라짐',
-                facts: ['세션 저장소 비어 있음', '앱 공용 기록으로 확인', `닫히는 신호 없음`],
-                guess: '시스템이 앱을 종료했거나 사용자가 최근 앱에서 닫았을 수 있어요 (둘은 구분 불가)',
-                prev: prevLS,
-            }));
+            startLoadLog('warn', '앱 재실행 (이전 종료 원인 불명)', {
+                note: '오류 아님. 사용자가 앱을 닫았는지 시스템이 종료했는지 구분하지 못했어요.',
+                ...buildReport({
+                    ...base,
+                    kind: '앱(PWA) 재실행 — 이전 페이지가 닫히는 신호 없이 사라짐',
+                    facts: ['세션 저장소 비어 있음', '앱 공용 기록으로 확인', `닫히는 신호 없음`],
+                    guess: '시스템이 앱을 종료했거나 사용자가 최근 앱에서 닫았을 수 있어요 (둘은 구분 불가)',
+                    prev: prevLS,
+                }),
+            });
         });
     }
 }
@@ -991,16 +1153,22 @@ async function restoreDraft() {
     const kind = restoreKind();
     if (kind === 'other') return; // 코드 새로고침·원인 미확인: 자동 복구하지 않고 임시 기록도 지우지 않음
     const allowed = kind === 'forced' ? s.protectForced : s.protectManual;
-    if (!allowed) { clearTimeout(draftTimer); removeTempShared(DRAFT_KEY); return; } // 꺼 둔 유형 → 예전처럼 정리
+    if (!allowed) { // 꺼 둔 유형 → 예전처럼 정리
+        clearTimeout(draftTimer);
+        removeTempShared(DRAFT_KEY);
+        mergeRecovery({ level: 'info', title: '입력창 복구 완료', draft: `안 함 (${kind === 'forced' ? '강제' : '직접'} 새로고침 복구 꺼짐)` });
+        return;
+    }
     const ta = document.getElementById('send_textarea');
-    if (!ta || ta.value) return;
+    if (!ta) return;
+    if (ta.value) { mergeRecovery({ level: 'info', title: '입력창 복구 완료', draft: '안 함 (입력창에 이미 글이 있음)' }); return; }
     const { data: saved } = await readTempSafe(DRAFT_KEY);
     if (!saved?.text || ta.value) return;
     ta.value = saved.text;
     ta.dispatchEvent(new Event('input', { bubbles: true }));
     scheduleTextareaHeightRefresh(ta);
     writeTemp(DRAFT_KEY, { t: Date.now(), text: saved.text }); // 되살린 직후 새 페이지 소유(sid)로 덮어씀 (곧바로 전송해도 옛 기록이 남지 않게)
-    addLog('info', '입력창 복구', `임시저장된 작성 글을 되살렸어요 (${saved.text.length}자)`);
+    mergeRecovery({ level: 'info', title: '입력창 복구 완료', draft: `복구함 (${saved.text.length}자)` });
 }
 
 function saveStreamSnapshot(st, force = false) {
@@ -1110,16 +1278,79 @@ async function verifyStreamSaved(st, text) {
     return false;
 }
 
-function logStreamRestoreFail(st, saved, reason) {
-    addLog('warn', '출력 복구 안 됨', [
-        section('결과', ['복구하지 못했어요', `사유: ${reason}`]),
-        section('참고', [
-            `이전 페이지는 답변 생성 중이었나: ${prevBeat ? yesNo(!!prevBeat.gen) : '알 수 없음'}`,
-            saved?.text ? `임시저장 글자 수: ${saved.text.length}자` : '임시저장: 없음',
-            `현재 채팅 ${Array.isArray(st?.chat) ? st.chat.length : '?'}개`,
-            saved?.text ? '임시 기록은 지우지 않고 대기 키에 남겨 두었어요' : '',
-        ]),
-    ].join('\n\n'));
+// 복구 결과를 고펜식 기록 값으로. 이번 새로고침 기록 안에 합쳐 넣고, 늦게 따로 끝난 보류 복구만 1건으로 분리함
+const DEFERRED_CONTEXT = '보류했던 출력 복구 (채팅을 다시 열어 재시도)';
+
+function streamPatch(status, saved, r) {
+    const n = saved?.text?.length || 0;
+    switch (status) {
+        case 'saved': return { level: 'info', title: '출력 복구 완료', output: `복구함 (${n}자)`, rows: [] };
+        case 'already': return { level: 'info', title: '출력 복구 정리', output: `정리함 (이미 저장된 답변과 같음, ${n}자)`, rows: [] };
+        case 'unconfirmed': return {
+            level: 'warn', title: '출력 복구 저장 확인 안 됨',
+            note: '오류 아님. 복구한 답변을 채팅에 넣었지만 서버 저장을 확인하지 못했어요. 확인해 보세요.',
+            output: `저장 확인 안 됨 (${n}자)`,
+            rows: [
+                ['사유', r?.reason || '저장 실패·차단·응답 없음'],
+                ['임시 기록', '지우지 않고 대기 키에 남겨 두었어요'],
+                ['자동 복구', '같은 기록은 다시 시도하지 않아요'],
+            ],
+        };
+        case 'tried': return {
+            level: 'warn', title: '출력 복구 재시도 안 함',
+            note: '오류 아님. 같은 기록의 자동 복구는 1번만 시도해요.',
+            output: `안 함 (이미 1번 시도한 기록, ${n}자)`,
+            rows: [['임시 기록', '지우지 않고 대기 키에 남겨 두었어요']],
+        };
+        case 'pending': return {
+            level: 'info', title: '출력 복구 보류',
+            output: '보류 (채팅이 5초 안에 불러와지지 않음)',
+            rows: [['다음 단계', '채팅이 불러와지면 자동으로 다시 시도해요 (유효 기간 안)']],
+        };
+        case 'other': return {
+            level: 'warn', title: '출력 복구 보류',
+            note: '오류 아님. 저장했을 때와 다른 채팅이 열려 있어요.',
+            output: '보류 (저장했을 때와 다른 채팅이 열려 있음)',
+            rows: [
+                ['임시 기록', '지우지 않고 대기 키에 남겨 두었어요'],
+                ['다음 단계', '그 채팅을 열면 다시 시도해요 (유효 기간 안)'],
+            ],
+        };
+        default: return null;
+    }
+}
+
+function failPatch(st, saved, reason) {
+    return {
+        level: 'warn', title: '출력 복구 안 됨',
+        note: '오류 아님. 복구하지 못했어요. 사유를 확인해 보세요.',
+        output: '안 됨',
+        rows: [
+            ['사유', reason],
+            ['이전 페이지 답변 생성 중', prevBeat ? yesNo(!!prevBeat.gen) : '알 수 없음'],
+            ['임시 기록', saved?.text ? `지우지 않고 대기 키에 남겨 두었어요 (${saved.text.length}자)` : ''],
+            ['현재 채팅', `${Array.isArray(st?.chat) ? st.chat.length : '?'}개`],
+        ],
+    };
+}
+
+// 이번 새로고침 기록(loadLogId)에 합치거나, 늦게 따로 끝난 복구면 기록 1건으로 분리
+function emitRecovery(patch, standalone = false) {
+    if (!patch) return null;
+    if (standalone) return addRecoveryRecord({ ...patch, context: DEFERRED_CONTEXT });
+    return mergeRecovery(patch);
+}
+
+function logStreamRestoreFail(st, saved, reason, standalone = false) {
+    return emitRecovery(failPatch(st, saved, reason), standalone);
+}
+
+function preservePatch() {
+    return {
+        level: 'info', title: '출력 복구 보존',
+        output: '보존 (자동 복구 대상 아님)',
+        rows: [['사유', '실리태번 자체 새로고침이거나 원인 미확인 새로고침이라 자동 복구하지 않았어요. 임시 기록은 대기 키에 남겨 두었어요.']],
+    };
 }
 
 // 그룹 채팅 복구 메시지에 말하던 멤버의 아바타를 붙임 (실리태번 그룹 메시지와 같은 original_avatar·force_avatar)
@@ -1176,69 +1407,55 @@ async function applyStreamRestore(st, saved) {
     return ok ? { status: 'saved' } : { status: 'unconfirmed', reason: '서버 저장을 확인하지 못했어요' };
 }
 
-// 복구 결과를 기록에 남기고 임시 기록을 정리/보존
-async function handleStreamRestore(st, saved, r) {
+// 복구 결과를 기록에 남기고 임시 기록을 정리/보존. standalone=true 면 새로고침 기록과 별개로 1건 남김(채팅 전환 후 보류 복구)
+async function handleStreamRestore(st, saved, r, standalone = false) {
+    const emit = (status) => emitRecovery(streamPatch(status, saved, r), standalone);
     if (r.status === 'saved') {
         await dropPending();
         restorePending = false;
-        addLog('info', '출력 복구', `출력 중이던 AI 답변을 되살렸어요 (${saved.text.length}자)`);
+        emit('saved');
         return;
     }
     if (r.status === 'already') {
         await dropPending();
         restorePending = false;
-        addLog('info', '출력 복구 정리', `이미 저장된 AI 답변과 같아 다시 넣지 않았어요 (${saved.text.length}자)`);
+        emit('already');
         return;
     }
     if (r.status === 'unconfirmed') {
         restorePending = false; // 대기 키에 tried=1 로 남음 — 자동으로 다시 시도하지 않음
-        addLog('warn', '출력 복구 저장 확인 안 됨', [
-            section('결과', ['복구한 답변을 채팅에 넣었지만 서버 저장을 확인하지 못했어요', `사유: ${r.reason || '저장 실패·차단·응답 없음'}`]),
-            section('참고', [
-                `복구 글자 수: ${saved.text.length}자`,
-                '임시 기록은 지우지 않고 대기 키에 남겨 두었어요',
-                '같은 기록의 자동 복구는 다시 시도하지 않아요',
-            ]),
-        ].join('\n\n'));
+        emit('unconfirmed');
         return;
     }
     if (r.status === 'tried') {
         const first = !saved.warned;
         await parkPending({ ...saved, tried: 1, warned: true });
         restorePending = false;
-        if (first) {
-            addLog('warn', '출력 복구 재시도 안 함', [
-                section('결과', ['같은 기록의 자동 복구는 1번만 시도해요', '임시 기록은 지우지 않고 대기 키에 남겨 두었어요']),
-                section('참고', [`임시저장 글자 수: ${saved.text.length}자`]),
-            ].join('\n\n'));
-        }
+        if (first) emit('tried');
         return;
     }
     // pending(채팅 미로드) · other(다른 채팅) → 기록 보존, 그 채팅이 열리면 다시 시도
     if (r.status === 'pending' || r.status === 'other') {
         await parkPending({ ...saved, tried: saved.tried || 0 });
         restorePending = true;
-        if (r.status === 'pending') {
-            addLog('info', '출력 복구 보류', section('결과', ['채팅이 5초 안에 불러와지지 않아 복구를 미뤘어요', '채팅이 불러와지면 자동으로 다시 시도해요 (유효 기간 안)']));
-        } else {
-            addLog('warn', '출력 복구 보류', section('결과', ['저장했을 때와 다른 채팅이 열려 있어요', '임시 기록은 지우지 않고 대기 키에 남겨 두었어요', '그 채팅을 열면 다시 시도해요 (유효 기간 안)']));
-        }
+        emit(r.status);
         return;
     }
     // fail: 복구할 수 없는 상태 (마지막이 AI 답변 등) — 기록은 남기고 다시 자동 시도하지 않게 tried 표시
     await parkPending({ ...saved, tried: saved.tried || 1 });
     restorePending = false;
-    logStreamRestoreFail(st, saved, r.reason);
+    logStreamRestoreFail(st, saved, r.reason, standalone);
 }
 
-// 보류 중이던 복구를 다시 시도 (채팅이 불러와졌다는 신호가 올 때)
+// 보류 중이던 복구를 다시 시도 (채팅이 불러와졌다는 신호가 올 때).
+// 이때 끝난 복구는 원래 새로고침 기록이 이미 끝난 뒤라 따로 1건으로 남김 (standalone)
 async function retryPendingRestore(st) {
     if (!restorePending) return;
     const { data: saved } = await readTempSafe(PENDING_KEY);
     if (!saved?.text) { restorePending = false; return; }
     if (Date.now() - saved.t > PROTECT_TTL_MS) { await removeTempShared(PENDING_KEY); restorePending = false; return; }
     if ((saved.tried || 0) >= 1) { restorePending = false; return; }
-    await handleStreamRestore(st, saved, await applyStreamRestore(st, saved));
+    await handleStreamRestore(st, saved, await applyStreamRestore(st, saved), true);
 }
 
 async function restoreStreamIfNeeded(st) {
@@ -1251,7 +1468,7 @@ async function restoreStreamIfNeeded(st) {
         const { data } = await readTempSafe(STREAM_KEY);
         if (data?.text) {
             await parkPending({ ...data, tried: 1 }); // 자동으로 다시 시도하지 않게 tried 표시
-            addLog('info', '출력 복구 보존', '실리태번 자체 새로고침이거나 원인 미확인 새로고침이라 자동 복구하지 않았어요. 임시 기록은 대기 키에 남겨 두었어요.');
+            emitRecovery(preservePatch());
         }
         // 아직 시도하지 않은 대기 기록은 그 채팅이 열릴 때 다시 시도하도록 표시 (새로고침으로 표시가 사라지지 않게)
         const { data: pending } = await readTempSafe(PENDING_KEY);
@@ -1274,16 +1491,13 @@ async function restoreStreamIfNeeded(st) {
             const lastMsg = Array.isArray(st?.chat) && st.chat.length ? st.chat.at(-1) : null;
             if (lastMsg && !lastMsg.is_user && lastMsg.mes === pending.text) {
                 await dropPending();
-                addLog('info', '출력 복구 정리', `이미 저장된 AI 답변과 같아 다시 넣지 않았어요 (${pending.text.length}자)`);
+                emitRecovery(streamPatch('already', pending));
                 return;
             }
             if ((pending.tried || 0) >= 1) {
                 if (!pending.warned) {
                     await parkPending({ ...pending, tried: 1, warned: true }); // 같은 기록으로 다시 새로고침해도 경고가 쌓이지 않게
-                    addLog('warn', '출력 복구 재시도 안 함', [
-                        section('결과', ['같은 기록의 자동 복구는 1번만 시도해요', '임시 기록은 지우지 않고 대기 키에 남겨 두었어요']),
-                        section('참고', [`임시저장 글자 수: ${pending.text.length}자`]),
-                    ].join('\n\n'));
+                    emitRecovery(streamPatch('tried', pending));
                 }
                 return;
             }
