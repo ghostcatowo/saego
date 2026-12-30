@@ -1,6 +1,6 @@
 /**
  * 새로고침 (refresh_button)
- * 코드 버전: v1.9.31
+ * 코드 버전: v1.9.32
  *
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것!
  *   - style.css 맨 위 버전, 아래 VERSION 도 같은 숫자로 같이 올리기
@@ -9,7 +9,7 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const VERSION = 'v1.9.31';
+const VERSION = 'v1.9.32';
 const MODULE = 'refresh_button';
 const SELF_PATH = (() => {
     try { return new URL('.', import.meta.url).pathname; } catch { return ''; }
@@ -45,7 +45,9 @@ const SAVE_WAIT_MS = 10000;   // 복구한 답변의 저장(saveChatConditional)
 const VERIFY_TRIES = 3;       // 서버 재조회 확인 횟수
 const VERIFY_GAP_MS = 700;    // 서버 재조회 간격
 const myLockName = `rf-keepalive-${Math.random().toString(36).slice(2)}`;
+const myTabLockName = `rf-tab-${Math.random().toString(36).slice(2)}`; // 다른 탭이 열려 있는지 확인용 (방지 설정과 무관하게 항상 쥠)
 let lockAbort = null;
+let tabLockAbort = null;
 let lockErrNoted = false;
 let draftTimer = null;
 const NAV_SEEN = 'rf_nav_seen';  // 이전 페이지가 마지막으로 받은 새로고침성 이동 이벤트 (원인 추적용)
@@ -433,6 +435,23 @@ function releaseLock() {
     lockAbort = null;
 }
 
+// 다른 탭이 열려 있는지 확인용 잠금 — '새로고침 방지' 설정과 상관없이 항상 쥠 (다른 탭의 임시저장을 건드리지 않게)
+function acquireTabLock() {
+    if (tabLockAbort || !navigator.locks) return;
+    const ac = new AbortController();
+    tabLockAbort = ac;
+    navigator.locks
+        .request(myTabLockName, { signal: ac.signal }, () =>
+            new Promise((resolve) => ac.signal.addEventListener('abort', resolve, { once: true })))
+        .catch((err) => {
+            if (err?.name === 'AbortError') return;
+            if (tabLockAbort === ac) tabLockAbort = null;
+            if (lockErrNoted) return;
+            lockErrNoted = true;
+            logErr('Web Lock 실패', err);
+        });
+}
+
 // 방지(Web Lock)는 '새로고침 방지' 설정(guard)만 따름.
 // navigate 기록은 방지 켜짐/꺼짐과 상관없이 항상 남김 (직접/코드 새로고침 구분용 — 막지는 않음)
 function applyGuard() {
@@ -442,6 +461,7 @@ function applyGuard() {
     nav?.removeEventListener('navigate', onNavigate);
     nav?.addEventListener('navigate', onNavigate);
 
+    acquireTabLock(); // 탭 확인용 잠금은 방지 켜짐/꺼짐과 상관없이 항상 쥠
     if (!on) {
         releaseLock();
         return;
@@ -862,7 +882,11 @@ async function hasOtherTabLock() {
     try {
         if (!navigator.locks?.query) return false;
         const state = await navigator.locks.query();
-        return (state?.held || []).some((l) => l.name?.startsWith('rf-keepalive-') && l.name !== myLockName);
+        return (state?.held || []).some((l) => {
+            const name = l.name || '';
+            if (name === myLockName || name === myTabLockName) return false; // 이 탭이 쥔 잠금
+            return name.startsWith('rf-tab-') || name.startsWith('rf-keepalive-'); // 예전 버전 탭은 rf-keepalive-* 만 쥠
+        });
     } catch { return false; }
 }
 
@@ -919,6 +943,41 @@ function syncDraft() {
     else clearDraft();
 }
 
+// saego 가 직접 넣은 입력창 px 높이 (입력창이 비면 이 값일 때만 풀어 원래 높이로 돌림)
+let taPxHeight = '';
+
+// 입력창 높이가 글 내용보다 잘려 있으면 입력 이벤트를 다시 보내 실리태번의 높이 맞춤을 깨움
+function refreshTextareaHeight(ta) {
+    if (!ta || !ta.isConnected) return;
+    if (!ta.value) {
+        if (taPxHeight && ta.style.height === taPxHeight) ta.style.height = '';
+        taPxHeight = '';
+        return;
+    }
+    if (ta.scrollHeight <= ta.clientHeight + 1) return;
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    if (ta.scrollHeight <= ta.clientHeight + 1) return;
+    // 실리태번 높이 맞춤 처리가 아직 안 붙었을 때를 위한 직접 처리
+    if (typeof CSS !== 'undefined' && CSS.supports?.('field-sizing', 'content')) {
+        ta.style.height = 'auto';
+        taPxHeight = '';
+        if (ta.scrollHeight <= ta.clientHeight + 1) return;
+    }
+    ta.style.height = '1px';
+    const border = Math.max(0, ta.offsetHeight - ta.clientHeight); // 테두리 높이까지 더해야 border-box 에서 밑줄이 안 잘림
+    ta.style.height = `${ta.scrollHeight + border}px`;
+    taPxHeight = ta.style.height;
+}
+
+// 복구 직후 화면·글꼴·실리태번 준비가 끝나는 시점마다 높이를 한 번 더 맞춤 (비어 있으면 건드리지 않음)
+function scheduleTextareaHeightRefresh(ta) {
+    const refresh = () => refreshTextareaHeight(ta);
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => requestAnimationFrame(refresh));
+    if (document.fonts?.ready?.then) document.fonts.ready.then(refresh, () => {});
+    if (document.readyState !== 'complete') window.addEventListener('load', refresh, { once: true });
+    setTimeout(refresh, 400);
+}
+
 // 새로고침 3분류: 강제(discarded·abrupt·coldKill) / 직접(FLAG·USER_FLAG 만) / 코드·원인 미확인(other)
 function restoreKind() {
     if (directReload) return 'manual';
@@ -939,6 +998,7 @@ async function restoreDraft() {
     if (!saved?.text || ta.value) return;
     ta.value = saved.text;
     ta.dispatchEvent(new Event('input', { bubbles: true }));
+    scheduleTextareaHeightRefresh(ta);
     writeTemp(DRAFT_KEY, { t: Date.now(), text: saved.text }); // 되살린 직후 새 페이지 소유(sid)로 덮어씀 (곧바로 전송해도 옛 기록이 남지 않게)
     addLog('info', '입력창 복구', `임시저장된 작성 글을 되살렸어요 (${saved.text.length}자)`);
 }
@@ -958,12 +1018,18 @@ function saveStreamSnapshot(st, force = false) {
     const text = chatText || streamText;
     if (!text) return;
     streamLen = text.length;
-    writeTemp(STREAM_KEY, {
+    const rec = {
         t: now,
         chatId: streamChatId || cid,
         len: chatArr.length,
         text,
-    });
+        name: st?.name2 || '', // 말하던 이름 (그룹 채팅이면 지금 말하는 멤버)
+    };
+    if (groupMod?.selected_group) {
+        // 그룹 채팅: 지금 말하는 멤버의 아바타 파일명을 함께 저장 (복구 메시지가 그 멤버 얼굴로 보이게)
+        rec.avatar = st?.characters?.find?.((c) => c?.name === st?.name2)?.avatar || '';
+    }
+    writeTemp(STREAM_KEY, rec);
 }
 
 function clearStreamSnapshot() {
@@ -1056,6 +1122,20 @@ function logStreamRestoreFail(st, saved, reason) {
     ].join('\n\n'));
 }
 
+// 그룹 채팅 복구 메시지에 말하던 멤버의 아바타를 붙임 (실리태번 그룹 메시지와 같은 original_avatar·force_avatar)
+function groupAvatarFields(st, saved) {
+    if (!groupMod?.selected_group) return {};
+    const avatar = saved.avatar || st?.characters?.find?.((c) => c?.name === (saved.name || st?.name2))?.avatar || '';
+    if (!avatar) return {};
+    const fields = { original_avatar: avatar };
+    if (avatar !== 'none') {
+        fields.force_avatar = typeof st?.getThumbnailUrl === 'function'
+            ? st.getThumbnailUrl('avatar', avatar)
+            : `/thumbnail?type=avatar&file=${encodeURIComponent(avatar)}`;
+    }
+    return fields;
+}
+
 // 복구 시도. 채팅이 아직 안 불러와졌으면 pending, 그 외 결과는 status 로 알려줌
 // status: saved(서버 저장 확인) · unconfirmed(저장 확인 안 됨) · already(이미 같은 답변)
 //         · tried(이미 한 번 시도) · other(다른 채팅) · pending(채팅 미로드) · fail(복구 불가)
@@ -1069,7 +1149,8 @@ async function applyStreamRestore(st, saved) {
     }
     if (!Array.isArray(st?.chat) || !st.chat.length) return { status: 'pending', waiting: true, reason: '채팅이 아직 불러와지지 않았어요' };
     const curId = st?.getCurrentChatId?.() || '';
-    if (saved.chatId && curId && saved.chatId !== curId) return { status: 'other', waiting: true, reason: '저장했을 때와 다른 채팅이 열려 있어요' };
+    // 채팅 ID 가 비어 있어도(채팅이 아직 불러와지지 않음) 다른 채팅으로 보고 보류 (여기서 실패 처리하면 다시 시도하지 못함)
+    if (saved.chatId && saved.chatId !== curId) return { status: 'other', waiting: true, reason: '저장했을 때와 다른 채팅이 열려 있어요' };
     const last = st.chat.at(-1);
     // 중복 방지: 마지막 메시지가 이미 같은 복구 답변이면 다시 넣지 않음
     if (last && !last.is_user && last.mes === saved.text) return { status: 'already' };
@@ -1080,11 +1161,13 @@ async function applyStreamRestore(st, saved) {
     await parkPending({ ...saved, tried: 1 });
 
     const msg = {
-        name: st.name2 || 'AI',
+        name: saved.name || st.name2 || 'AI', // 저장해 둔 말하던 이름 → 지금 name2 → 'AI'
         is_user: false,
         is_system: false,
         send_date: Date.now(),
         mes: saved.text,
+        ...groupAvatarFields(st, saved),
+        extra: {},
     };
     st.chat.push(msg);
     if (typeof st.addOneMessage === 'function') st.addOneMessage(msg);
@@ -1120,12 +1203,15 @@ async function handleStreamRestore(st, saved, r) {
         return;
     }
     if (r.status === 'tried') {
-        await parkPending(saved);
+        const first = !saved.warned;
+        await parkPending({ ...saved, tried: 1, warned: true });
         restorePending = false;
-        addLog('warn', '출력 복구 재시도 안 함', [
-            section('결과', ['같은 기록의 자동 복구는 1번만 시도해요', '임시 기록은 지우지 않고 대기 키에 남겨 두었어요']),
-            section('참고', [`임시저장 글자 수: ${saved.text.length}자`]),
-        ].join('\n\n'));
+        if (first) {
+            addLog('warn', '출력 복구 재시도 안 함', [
+                section('결과', ['같은 기록의 자동 복구는 1번만 시도해요', '임시 기록은 지우지 않고 대기 키에 남겨 두었어요']),
+                section('참고', [`임시저장 글자 수: ${saved.text.length}자`]),
+            ].join('\n\n'));
+        }
         return;
     }
     // pending(채팅 미로드) · other(다른 채팅) → 기록 보존, 그 채팅이 열리면 다시 시도
@@ -1167,6 +1253,9 @@ async function restoreStreamIfNeeded(st) {
             await parkPending({ ...data, tried: 1 }); // 자동으로 다시 시도하지 않게 tried 표시
             addLog('info', '출력 복구 보존', '실리태번 자체 새로고침이거나 원인 미확인 새로고침이라 자동 복구하지 않았어요. 임시 기록은 대기 키에 남겨 두었어요.');
         }
+        // 아직 시도하지 않은 대기 기록은 그 채팅이 열릴 때 다시 시도하도록 표시 (새로고침으로 표시가 사라지지 않게)
+        const { data: pending } = await readTempSafe(PENDING_KEY);
+        if (pending?.text && !((pending.tried || 0) >= 1)) restorePending = true;
         return;
     }
     // 꺼 둔 유형의 새로고침이면 자동 복구하지 않고, 예전처럼 그 유형의 라이브 임시저장만 정리
@@ -1189,10 +1278,13 @@ async function restoreStreamIfNeeded(st) {
                 return;
             }
             if ((pending.tried || 0) >= 1) {
-                addLog('warn', '출력 복구 재시도 안 함', [
-                    section('결과', ['같은 기록의 자동 복구는 1번만 시도해요', '임시 기록은 지우지 않고 대기 키에 남겨 두었어요']),
-                    section('참고', [`임시저장 글자 수: ${pending.text.length}자`]),
-                ].join('\n\n'));
+                if (!pending.warned) {
+                    await parkPending({ ...pending, tried: 1, warned: true }); // 같은 기록으로 다시 새로고침해도 경고가 쌓이지 않게
+                    addLog('warn', '출력 복구 재시도 안 함', [
+                        section('결과', ['같은 기록의 자동 복구는 1번만 시도해요', '임시 기록은 지우지 않고 대기 키에 남겨 두었어요']),
+                        section('참고', [`임시저장 글자 수: ${pending.text.length}자`]),
+                    ].join('\n\n'));
+                }
                 return;
             }
             await handleStreamRestore(st, pending, await applyStreamRestore(st, pending));
@@ -1221,6 +1313,7 @@ async function initProtect() {
     restoreDraft();
     document.addEventListener('input', (e) => {
         if (e.target?.id !== 'send_textarea') return;
+        if (!e.target.value && taPxHeight) refreshTextareaHeight(e.target); // 비었으면 saego 가 넣은 px 높이 풀기
         clearTimeout(draftTimer);
         draftTimer = setTimeout(syncDraft, 300);
     });
@@ -1237,6 +1330,11 @@ async function initProtect() {
         try { groupMod = await import('../../../../scripts/group-chats.js'); } catch { groupMod = null; } // 그룹 채팅은 selected_group 으로 구분
         const { eventSource, event_types } = st;
         if (eventSource && event_types) {
+            if (event_types.APP_READY) {
+                const onAppReady = () => refreshTextareaHeight(document.getElementById('send_textarea'));
+                if (typeof eventSource.once === 'function') eventSource.once(event_types.APP_READY, onAppReady);
+                else eventSource.on?.(event_types.APP_READY, onAppReady);
+            }
             eventSource.on(event_types.GENERATION_STARTED, (type, _params, dryRun) => {
                 if (type === 'quiet' || dryRun) return;
                 generating = true;
