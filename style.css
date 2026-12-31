@@ -123,9 +123,8 @@
 
 /* ---------------- 설정 블록 ---------------- */
 .rf-settings .rf-block {
-    padding: 10px 0 2px;
-    margin-top: 8px;
-    border-top: 1px solid var(--rf-line);
+    padding: 6px 0 2px;
+    margin-top: 6px;
 }
 
 .rf-settings .rf-block.rf-dim { opacity: 0.4; }
