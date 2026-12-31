@@ -29,7 +29,7 @@ const DETAIL_MAX = 2600;           // 기록 상세 최대 글자 수
 const PAGE_START = Date.now();     // 이 페이지가 열린 시각 (생존 시간 계산용)
 const FREEZE_LOG_MIN_MS = 5 * 60 * 1000; // 이 시간 이상 동결됐다가 무사히 돌아온 경우만 기록 (짧은 건 쌓이지 않게)
 const DEFAULTS = { enabled: true, confirm: true, guard: true, protect: true, protectForced: true, protectManual: false };
-// 기록 등급 라벨은 고펜(HEAD)과 같은 3종: 정상 · 경고 · 오류
+// 기록 등급 라벨 3종: 정상 · 경고 · 오류
 const TAGS = { ok: '정상', info: '정상', warn: '경고', fail: '오류', error: '오류' };
 
 let popupOpen = false;
@@ -96,7 +96,7 @@ function getSettings() {
 
 /* ---------------- 로그 ---------------- */
 // 새로고침이 안 막혔을 때, 또는 오류가 났을 때 원인을 확인하려고 남기는 기록이에요.
-// 라벨 3종 (고펜과 동일) — 'ok' 정상(파랑) / 'info' 정상(파랑, 최신 2건만) / 'warn' 경고(노랑) / 'fail' 오류(빨강) / 'error' 오류(빨강)
+// 라벨 3종 — 'ok' 정상(파랑) / 'info' 정상(파랑, 최신 2건만) / 'warn' 경고(노랑) / 'fail' 오류(빨강) / 'error' 오류(빨강)
 
 const pad = (n) => String(n).padStart(2, '0');
 const clip = (str, n) => (str.length > n ? `${str.slice(0, n)}…` : str);
@@ -121,7 +121,7 @@ function fmtTime(ts) {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-// 카드 제목용 짧은 시간 (고펜 기록 제목과 같은 YY/MM/DD HH:MM)
+// 카드 제목용 짧은 시간 (YY/MM/DD HH:MM)
 function fmtShortTime(ts) {
     const d = new Date(ts);
     return `${String(d.getFullYear()).slice(-2)}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -138,7 +138,7 @@ let loadLogIsFallback = false; // 새로고침 기록 없이 복구만으로 먼
 const newLogId = () => `${Date.now().toString(36)}-${(++logSeq).toString(36)}`;
 const valText = (v) => (v === undefined || v === null || String(v).trim() === '' ? NA : String(v));
 
-// 펼친 상세·복사에 쓰는 한 건의 글. v:2 기록은 고펜과 같은 틀, 옛 기록(detail 문자열)은 기호만 바꿔 보여줌
+// 펼친 상세·복사에 쓰는 한 건의 글. v:2 기록은 현재 틀, 옛 기록(detail 문자열)은 기호만 바꿔 보여줌
 function formatLogEntry(item) {
     const head = `[${TAGS[item.type] || '오류'}] ${item.text}${item.n > 1 ? ` (×${item.n})` : ''} (${fmtShortTime(item.t)})`;
     if (item.v !== 2) {
@@ -359,7 +359,7 @@ function renderLog() {
         det.dataset.k = item.id || `${item.t}:${item.type}:${item.text}`;
         if (opened.has(det.dataset.k)) det.open = true;
 
-        // 접힌 한 줄은 고펜 기록과 같게: [등급] YY/MM/DD HH:mm (제목은 펼치면 첫 줄에 보임)
+        // 접힌 한 줄은 [등급] YY/MM/DD HH:mm (제목은 펼치면 첫 줄에 보임)
         const sum = document.createElement('summary');
         sum.textContent = `[${TAGS[item.type] || '오류'}] ${fmtShortTime(item.t)}${item.n > 1 ? ` (×${item.n})` : ''}`;
 
@@ -1260,7 +1260,7 @@ async function verifyStreamSaved(st, text) {
     return false;
 }
 
-// 복구 결과를 고펜식 기록 값으로. 이번 새로고침 기록 안에 합쳐 넣고, 늦게 따로 끝난 보류 복구만 1건으로 분리함
+// 복구 결과를 기록 값으로. 이번 새로고침 기록 안에 합쳐 넣고, 늦게 따로 끝난 보류 복구만 1건으로 분리함
 const DEFERRED_CONTEXT = '보류했던 출력 복구 (채팅을 다시 열어 재시도)';
 
 function streamPatch(status, saved, r) {
@@ -1627,7 +1627,7 @@ jQuery(() => {
         updateTabs();
     });
     $root.on('click', '.rf-copy-all', function () {
-        if (!getSettings().log.length) return; // 기록이 없으면 복사하지 않음 (고펜과 같음)
+        if (!getSettings().log.length) return; // 기록이 없으면 복사하지 않음
         copyLog(this, null);
     });
     $root.on('click', '.rf-copy-one', function () { copyLog(this, [Number(this.dataset.i)]); });

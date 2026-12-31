@@ -230,7 +230,7 @@
 
 .rf-settings .rf-check input[type="checkbox"]:disabled { cursor: not-allowed; }
 
-/* ---------------- 한 줄 토글 스위치 (고펜 .gpen-switch 와 같은 모양) ---------------- */
+/* ---------------- 한 줄 토글 스위치 ---------------- */
 .rf-settings .rf-row {
     display: flex;
     align-items: center;
@@ -322,7 +322,7 @@
 
 .rf-settings .rf-logbtns { display: flex; gap: 6px; }
 
-/* 전체 복사·지우기·기록 복사: 고펜 .gpen-btn 과 같은 톤의 알약 버튼 */
+/* 전체 복사·지우기·기록 복사: 알약 버튼 */
 .rf-settings .rf-copy-all,
 .rf-settings .rf-clear,
 .rf-settings .rf-copy-one {
@@ -330,13 +330,13 @@
     align-items: center;
     justify-content: center;
     gap: 6px;
-    min-height: 34px; /* 전체 복사·지우기·복사 모두 같은 높이 (고펜 .gpen-copy-all/.gpen-clear/.gpen-copy-one 과 같음) */
+    min-height: 34px; /* 전체 복사·지우기·복사 모두 같은 높이 */
     margin: 0;
     padding: 0 14px;
     box-sizing: border-box;
     border: 1px solid var(--rf-line);
-    border-radius: 999px; /* 고펜 .gpen-btn 과 같은 알약 모서리 */
-    background: var(--SmartThemeBlurTintColor); /* 고펜 .gpen-btn 과 같은 테마 배경 (회색 안 깔림) */
+    border-radius: 999px; /* 알약 모서리 */
+    background: var(--SmartThemeBlurTintColor); /* 테마 배경 (회색 안 깔림) */
     color: var(--SmartThemeBodyColor);
     font: inherit;
     font-size: 0.85em;
@@ -358,7 +358,7 @@
     .rf-settings .rf-copy-all:hover,
     .rf-settings .rf-clear:hover,
     .rf-settings .rf-copy-one:hover {
-        border-color: var(--SmartThemeQuoteColor, var(--rf-accent)); /* 고펜 .gpen-btn:hover 와 같음 (배경은 그대로) */
+        border-color: var(--SmartThemeQuoteColor, var(--rf-accent)); /* 테두리 강조 (배경은 그대로) */
     }
 }
 
@@ -388,7 +388,7 @@
     overflow-wrap: anywhere;
 }
 
-/* 기록 복사: 본문 아래 전체 너비 둥근 버튼 (고펜 .gpen-copy-one 과 동일) */
+/* 기록 복사: 본문 아래 전체 너비 둥근 버튼 */
 .rf-settings .rf-logbody .rf-copy-one {
     width: 100%;
     box-sizing: border-box;
