@@ -911,12 +911,11 @@ function checkLoadReason() {
 function segBlock(key, title, hint) {
     return `
         <div class="rf-block" data-key="${key}">
-            <div class="rf-title"><span class="rf-title-text">${title}</span><button type="button" class="rf-help" aria-expanded="false" aria-controls="rf-hint-${key}" aria-label="${title} 설명"><i class="fa-regular fa-circle-question"></i></button></div>
-            <div class="rf-hint" id="rf-hint-${key}">${hint}</div>
-            <div class="rf-seg" role="radiogroup" aria-label="${title}">
-                <button type="button" role="radio" data-val="1">켜기</button>
-                <button type="button" role="radio" data-val="0">끄기</button>
+            <div class="rf-row">
+                <div class="rf-title"><span class="rf-title-text">${title}</span><button type="button" class="rf-help" aria-expanded="false" aria-controls="rf-hint-${key}" aria-label="${title} 설명"><i class="fa-regular fa-circle-question"></i></button></div>
+                <label class="rf-switch"><input type="checkbox" data-key="${key}" aria-label="${title}"><span class="rf-slider"></span></label>
             </div>
+            <div class="rf-hint" id="rf-hint-${key}">${hint}</div>
         </div>`;
 }
 
@@ -926,7 +925,6 @@ function buildSettingsHtml() {
         <div class="inline-drawer">
             <div class="inline-drawer-toggle inline-drawer-header">
                 <b><i class="fa-solid fa-rotate"></i> ${NAME}</b>
-                <span class="rf-status" role="img"></span>
                 <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content">
@@ -946,14 +944,10 @@ function buildSettingsHtml() {
                     ${segBlock('guard', '새로고침 방지',
                         '백그라운드 강제 새로고침을 줄여줘요.')}
                     ${segBlock('protect', '입력·출력 복구',
-                        '새로고침 시 쓰던 입력창 글과<br>스트리밍으로 생성되던 출력을 끊긴 지점까지 복구해요.<br>임시저장은 24시간 동안만 보관해요.<br><br>강제 새로고침 = 앱 전환·백그라운드에서 혼자 다시 켜진 경우<br>직접 새로고침 = 새고 버튼·브라우저 새로고침을 누른 경우')}
+                        '새로고침 시 쓰던 입력창 글과<br>스트리밍으로 생성되던 출력을 끊긴 지점까지 복구해요.<br>임시저장은 24시간 동안만 보관해요.<hr class="rf-hint-hr">강제 새로고침 = 앱 전환·백그라운드에서 혼자 다시 켜진 경우<br>직접 새로고침 = 새고 버튼·브라우저 새로고침을 누른 경우')}
                     <div class="rf-checks" data-for="protect">
                         <label class="rf-check"><input type="checkbox" data-key="protectForced"><span>강제 새로고침</span></label>
                         <label class="rf-check"><input type="checkbox" data-key="protectManual"><span>직접 새로고침</span></label>
-                    </div>
-                    <div class="rf-legend">
-                        초록 = 방지 켜짐 · 빨강 = 방지 꺼짐<br>
-                        노랑 = 방지 켜짐 · 새로고침 꺼짐
                     </div>
                 </div>
 
@@ -991,12 +985,12 @@ function refreshUI() {
     $root.find('.rf-reload').prop('disabled', !s.enabled);
     $root.find('.rf-block[data-key="confirm"]')
         .toggleClass('rf-dim', !s.enabled)
-        .find('.rf-seg button').prop('disabled', !s.enabled);
+        .find('.rf-switch input').prop('disabled', !s.enabled);
 
     $root.find('.rf-block').each(function () {
-        const value = s[this.dataset.key];
-        $(this).find('.rf-seg button').each(function () {
-            this.setAttribute('aria-checked', String((this.dataset.val === '1') === value));
+        const value = !!s[this.dataset.key];
+        $(this).find('.rf-switch input').each(function () {
+            this.checked = value;
         });
     });
 
@@ -1007,18 +1001,6 @@ function refreshUI() {
         this.checked = !!s[this.dataset.key];
         this.disabled = !s.protect;
     });
-
-    // 표시등: 방지 켜짐=초록 / 방지만 켜짐(새로고침 기능 꺼짐)=노랑 / 방지 꺼짐=빨강
-    const state = !s.guard ? 'off' : (s.enabled ? 'on' : 'warn');
-    const labels = {
-        on: '새로고침 방지 켜짐',
-        warn: '새로고침 방지만 켜짐 (새로고침 기능은 꺼짐)',
-        off: '새로고침 방지 꺼짐',
-    };
-    $root.find('.rf-status')
-        .removeClass('rf-on rf-warn rf-off')
-        .addClass(`rf-${state}`)
-        .attr({ title: labels[state], 'aria-label': labels[state] });
 
     $('#rf_wand_container').toggle(s.enabled);
     if (!s.protect) {
@@ -1622,9 +1604,9 @@ jQuery(() => {
 
     const $root = $('.rf-settings');
     $root.on('click', '.rf-reload', requestReload);
-    $root.on('click', '.rf-seg button', function () {
+    $root.on('change', '.rf-switch input[type="checkbox"]', function () {
         const key = $(this).closest('.rf-block').data('key');
-        getSettings()[key] = this.dataset.val === '1';
+        getSettings()[key] = !!this.checked;
         saveSettingsDebounced();
         refreshUI();
     });
