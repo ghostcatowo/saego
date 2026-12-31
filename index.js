@@ -944,7 +944,7 @@ function buildSettingsHtml() {
                     ${segBlock('guard', '새로고침 방지',
                         '백그라운드 강제 새로고침을 줄여줘요.')}
                     ${segBlock('protect', '입력·출력 복구',
-                        '새로고침 시 쓰던 입력창 글과<br>스트리밍으로 생성되던 출력을 끊긴 지점까지 복구해요.<br>임시저장은 24시간 동안만 보관해요.<hr class="rf-hint-hr">강제 새로고침 = 앱 전환·백그라운드에서 혼자 다시 켜진 경우<br>직접 새로고침 = 새고 버튼·브라우저 새로고침을 누른 경우')}
+                        '새로고침 시 쓰던 입력창 글과<br>스트리밍으로 생성되던 출력을 끊긴 지점까지 복구해요.<br>임시저장은 24시간 동안만 보관해요.<hr class="rf-hint-hr">강제 = 앱 전환·백그라운드 자동 재실행<br>직접 = 새고 버튼·브라우저 새로고침')}
                     <div class="rf-checks" data-for="protect">
                         <label class="rf-check"><input type="checkbox" data-key="protectForced"><span>강제 새로고침</span></label>
                         <label class="rf-check"><input type="checkbox" data-key="protectManual"><span>직접 새로고침</span></label>
