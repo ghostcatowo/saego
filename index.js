@@ -1,6 +1,6 @@
 /**
  * 새로고침 (refresh_button)
- * 코드 버전: v1.9.33
+ * 코드 버전: v1.9.34
  *
  * ★ 코드를 고칠 때마다 이 버전을 올릴 것!
  *   - style.css 맨 위 버전, 아래 VERSION 도 같은 숫자로 같이 올리기
@@ -9,7 +9,7 @@
 import { extension_settings } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
 
-const VERSION = 'v1.9.33';
+const VERSION = 'v1.9.34';
 const MODULE = 'refresh_button';
 const SELF_PATH = (() => {
     try { return new URL('.', import.meta.url).pathname; } catch { return ''; }
@@ -1133,7 +1133,7 @@ async function restoreDraft() {
     if (!getSettings().protect) return;
     const s = getSettings();
     const kind = restoreKind();
-    if (kind === 'other') return; // 코드 새로고침·원인 미확인: 자동 복구하지 않고 임시 기록도 지우지 않음
+    if (kind === 'other') return; // 코드 새로고침·원인 미확인: 자동 복구하지 않고 여기서는 임시 기록을 지우지 않음 (입력창이 빈 채 화면을 벗어나면 clearDraft 가 탭 사본만 정리)
     const allowed = kind === 'forced' ? s.protectForced : s.protectManual;
     if (!allowed) { // 꺼 둔 유형 → 예전처럼 정리
         clearTimeout(draftTimer);
@@ -1194,15 +1194,78 @@ function clearStreamSnapshot() {
 const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // 복구 대기·실패 기록을 PENDING_KEY 로 옮겨 둠 — 새 답변 생성이 STREAM_KEY 를 덮어쓰거나 지워도 영향 없음
+// PENDING_KEY 안에는 채팅 ID 별로 기록을 보관함 ({ [chatId]: rec }) — 다른 채팅의 대기 기록을 덮어쓰지 않음
+function pendingMapOf(raw) {
+    // 옛 단일 기록 형식({ t, chatId, text, ... })도 채팅 ID 키의 map 으로 읽음
+    if (raw && typeof raw.text === 'string') return { [raw.chatId || '']: raw };
+    const map = {};
+    if (!raw || typeof raw !== 'object') return map;
+    for (const k of Object.keys(raw)) {
+        const rec = raw[k];
+        if (rec && typeof rec === 'object' && typeof rec.text === 'string') map[k] = rec;
+    }
+    return map;
+}
+
+// 다른 탭이 열려 있어도 내가 쓴 대기 기록에 합쳐 쓰도록 잠금과 무관하게 읽음
+function readPendingMapDirect() {
+    const data = readStore(sessionStorage, PENDING_KEY) || readStore(localStorage, PENDING_KEY);
+    return pendingMapOf(data);
+}
+
+async function savePendingMap(map) {
+    const keys = Object.keys(map);
+    if (!keys.length) { await removeTempShared(PENDING_KEY); return; }
+    // readStore 가 유효 기간을 확인할 수 있게 가장 최신 기록 시각을 t 로 함께 저장
+    const t = Math.max(...keys.map((k) => Number(map[k].t) || Date.now()));
+    writeTemp(PENDING_KEY, { ...map, t });
+}
+
+// 대기 기록 읽기: 옛 단일 형식은 map 으로 옮기고, 만료된 채팅 기록만 골라 지움
+async function loadPendingMap() {
+    const { data, blocked } = await readTempSafe(PENDING_KEY);
+    const raw = pendingMapOf(data);
+    const now = Date.now();
+    const map = {};
+    let changed = !!data && typeof data.text === 'string'; // 옛 단일 기록 → map 형식으로 다시 저장
+    for (const k of Object.keys(raw)) {
+        const rec = raw[k];
+        if (!rec.t || now - rec.t <= PROTECT_TTL_MS) map[k] = rec;
+        else changed = true;
+    }
+    if (changed) await savePendingMap(map);
+    return { map, blocked };
+}
+
+// 아직 한 번도 자동 복구를 시도하지 않은 대기 기록이 있는지
+function hasUntriedPending(map) {
+    return Object.keys(map || {}).some((k) => map[k]?.text && !((map[k].tried || 0) >= 1));
+}
+
 async function parkPending(rec) {
     if (!rec?.text) return;
-    writeTemp(PENDING_KEY, rec);
+    const now = Date.now();
+    if (rec.t && now - rec.t > PROTECT_TTL_MS) return; // 만료된 기록은 다시 넣지 않음
+    const map = readPendingMapDirect();
+    for (const k of Object.keys(map)) {
+        if (map[k]?.t && now - map[k].t > PROTECT_TTL_MS) delete map[k]; // 만료된 채팅 기록만 정리
+    }
+    map[rec.chatId || ''] = rec; // 다른 채팅 ID 의 대기 기록은 그대로 둠
+    const t = Math.max(...Object.keys(map).map((k) => Number(map[k].t) || now));
+    writeTemp(PENDING_KEY, { ...map, t });
     await removeTempShared(STREAM_KEY);
 }
 
-// 임시·대기 기록 정리 (서버 저장 확인·이미 있음일 때만 호출)
-async function dropPending() {
-    await Promise.all([removeTempShared(PENDING_KEY), removeTempShared(STREAM_KEY)]);
+// 임시·대기 기록 정리 (서버 저장 확인·이미 있음일 때만 호출) — 이 채팅의 대기 기록만 지우고 다른 채팅 기록은 남김
+async function dropPending(chatId) {
+    const map = readPendingMapDirect();
+    const key = chatId || '';
+    if (Object.prototype.hasOwnProperty.call(map, key)) {
+        delete map[key];
+        await savePendingMap(map);
+    }
+    const { data: live } = await readTempSafe(STREAM_KEY);
+    if (live && (chatId === undefined || !chatId || !live.chatId || live.chatId === chatId)) await removeTempShared(STREAM_KEY);
 }
 
 // saveChatConditional 은 실패해도 resolve 하므로 완료 여부만 타임아웃과 함께 기다림 (성공 판단은 서버 재조회로)
@@ -1393,13 +1456,13 @@ async function applyStreamRestore(st, saved) {
 async function handleStreamRestore(st, saved, r, standalone = false) {
     const emit = (status) => emitRecovery(streamPatch(status, saved, r), standalone);
     if (r.status === 'saved') {
-        await dropPending();
+        await dropPending(saved.chatId);
         restorePending = false;
         emit('saved');
         return;
     }
     if (r.status === 'already') {
-        await dropPending();
+        await dropPending(saved.chatId);
         restorePending = false;
         emit('already');
         return;
@@ -1420,7 +1483,7 @@ async function handleStreamRestore(st, saved, r, standalone = false) {
     if (r.status === 'pending' || r.status === 'other') {
         await parkPending({ ...saved, tried: saved.tried || 0 });
         restorePending = true;
-        emit(r.status);
+        if (!standalone) emit(r.status); // 채팅을 옮길 때마다 재시도가 보류로 끝나도 기록을 새로 쌓지 않음
         return;
     }
     // fail: 복구할 수 없는 상태 (마지막이 AI 답변 등) — 기록은 남기고 다시 자동 시도하지 않게 tried 표시
@@ -1433,11 +1496,21 @@ async function handleStreamRestore(st, saved, r, standalone = false) {
 // 이때 끝난 복구는 원래 새로고침 기록이 이미 끝난 뒤라 따로 1건으로 남김 (standalone)
 async function retryPendingRestore(st) {
     if (!restorePending) return;
-    const { data: saved } = await readTempSafe(PENDING_KEY);
-    if (!saved?.text) { restorePending = false; return; }
-    if (Date.now() - saved.t > PROTECT_TTL_MS) { await removeTempShared(PENDING_KEY); restorePending = false; return; }
-    if ((saved.tried || 0) >= 1) { restorePending = false; return; }
+    const { map } = await loadPendingMap();
+    const curId = st?.getCurrentChatId?.() || '';
+    let saved = map[curId];
+    if (!saved?.text) saved = map['']; // chatId 없는 옛 기록은 지금 열린 채팅에서 재시도
+    if (!saved?.text || (saved.tried || 0) >= 1) {
+        // 지금 열린 채팅의 기록이 없거나 이미 시도한 기록이면 다른 채팅의 미시도 기록만 기다림
+        restorePending = hasUntriedPending(map);
+        return;
+    }
     await handleStreamRestore(st, saved, await applyStreamRestore(st, saved), true);
+    if (!restorePending) {
+        // 다른 채팅에 아직 시도하지 않은 대기 기록이 남아 있으면 계속 기다림
+        const { map: rest } = await loadPendingMap();
+        if (hasUntriedPending(rest)) restorePending = true;
+    }
 }
 
 async function restoreStreamIfNeeded(st) {
@@ -1449,12 +1522,12 @@ async function restoreStreamIfNeeded(st) {
     if (kind === 'other') {
         const { data } = await readTempSafe(STREAM_KEY);
         if (data?.text) {
-            await parkPending({ ...data, tried: 1 }); // 자동으로 다시 시도하지 않게 tried 표시
+            await parkPending({ ...data, tried: 1 }); // 자동으로 다시 시도하지 않게 tried 표시 (다른 채팅 대기 기록은 유지)
             emitRecovery(preservePatch());
         }
         // 아직 시도하지 않은 대기 기록은 그 채팅이 열릴 때 다시 시도하도록 표시 (새로고침으로 표시가 사라지지 않게)
-        const { data: pending } = await readTempSafe(PENDING_KEY);
-        if (pending?.text && !((pending.tried || 0) >= 1)) restorePending = true;
+        const { map } = await loadPendingMap();
+        if (hasUntriedPending(map)) restorePending = true;
         return;
     }
     // 꺼 둔 유형의 새로고침이면 자동 복구하지 않고, 예전처럼 그 유형의 라이브 임시저장만 정리
@@ -1467,12 +1540,25 @@ async function restoreStreamIfNeeded(st) {
 
     if (!saved?.text) {
         // 이번에 남긴 라이브 임시저장은 없어도, 예전에 보류된 대기 기록이 있을 수 있음
-        const { data: pending } = await readTempSafe(PENDING_KEY);
+        const { map } = await loadPendingMap();
+        // 대기 기록이 있으면 채팅이 불러와질 때까지 최대 5초 기다린 뒤 고름
+        if (Object.keys(map).length) {
+            for (let i = 0; i < 20 && !(st?.getCurrentChatId?.() && st?.chat?.length); i++) await waitMs(250);
+        }
+        const curId = st?.getCurrentChatId?.() || '';
+        // 지금 열린 채팅의 대기 기록을 먼저 보고, 없으면 아직 시도하지 않은 다른 채팅 기록을 봄
+        let key = map[curId]?.text ? curId : null;
+        let pending = key === null ? null : map[key];
+        if (!pending) {
+            const found = Object.keys(map).find((k) => map[k]?.text && !((map[k].tried || 0) >= 1));
+            if (found !== undefined) { key = found; pending = map[found]; }
+        }
         if (pending?.text) {
             // 이미 같은 답변이 채팅(서버) 마지막에 있으면 중복으로 넣지 않고 대기 기록만 정리
             const lastMsg = Array.isArray(st?.chat) && st.chat.length ? st.chat.at(-1) : null;
             if (lastMsg && !lastMsg.is_user && lastMsg.mes === pending.text) {
-                await dropPending();
+                await dropPending(pending.chatId || key);
+                restorePending = hasUntriedPending(readPendingMapDirect());
                 emitRecovery(streamPatch('already', pending));
                 return;
             }
@@ -1481,9 +1567,15 @@ async function restoreStreamIfNeeded(st) {
                     await parkPending({ ...pending, tried: 1, warned: true }); // 같은 기록으로 다시 새로고침해도 경고가 쌓이지 않게
                     emitRecovery(streamPatch('tried', pending));
                 }
+                restorePending = hasUntriedPending(readPendingMapDirect());
                 return;
             }
             await handleStreamRestore(st, pending, await applyStreamRestore(st, pending));
+            if (!restorePending) {
+                // 다른 채팅에 아직 시도하지 않은 대기 기록이 남아 있으면 계속 기다림
+                const { map: rest } = await loadPendingMap();
+                if (hasUntriedPending(rest)) restorePending = true;
+            }
             return;
         }
         if (blocked) logStreamRestoreFail(st, null, '다른 탭이 열려 있어서 공용 임시저장을 쓰지 않았어요');
@@ -1497,6 +1589,11 @@ async function restoreStreamIfNeeded(st) {
         return; // 생성 중이 아니었으면 복구할 게 없는 게 정상이라 기록하지 않음
     }
     await handleStreamRestore(st, saved, await applyStreamRestore(st, saved));
+    if (!restorePending) {
+        // 이 채팅을 복구한 뒤에도 다른 채팅의 미시도 대기 기록이 남아 있으면 계속 기다림
+        const { map: rest } = await loadPendingMap();
+        if (hasUntriedPending(rest)) restorePending = true;
+    }
 }
 
 async function initProtect() {
@@ -1532,7 +1629,7 @@ async function initProtect() {
                 else eventSource.on?.(event_types.APP_READY, onAppReady);
             }
             eventSource.on(event_types.GENERATION_STARTED, (type, _params, dryRun) => {
-                if (type === 'quiet' || dryRun) return;
+                if (type === 'quiet' || type === 'impersonate' || dryRun) return; // quiet(내부 생성)·impersonate(대필)·dryRun 은 AI 답변 복구 대상이 아님
                 generating = true;
                 streamText = '';
                 streamStartLen = Array.isArray(st?.chat) ? st.chat.length : -1;
